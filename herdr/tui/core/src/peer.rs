@@ -182,11 +182,45 @@ fn tcp_pid(port: u16, hub: u16) -> Option<u32> {
                 pids.push(pid);
             }
         }
-        match pids.as_slice() {
-            [one] => Some(*one),
-            _ => None,
-        }
+        sender_among(&pids, parent_of)
     }
+}
+
+/// The sender among the processes holding one client socket: the only one, or the one all the others descend from.
+/// Starting a child copies the parent with its open sockets until the child runs its own program, so for a moment a
+/// request can be held by the window and a copy of it; holders with no such common parent send nothing.
+#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+fn sender_among(pids: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let descends = |mut pid: u32, root: u32| {
+        for _ in 0..32 {
+            match parent(pid) {
+                Some(up) if up == root => return true,
+                Some(up) if up > 1 && up != pid => pid = up,
+                _ => return false,
+            }
+        }
+        false
+    };
+    match pids {
+        [one] => Some(*one),
+        _ => pids.iter().copied().find(|&root| pids.iter().all(|&p| p == root || descends(p, root))),
+    }
+}
+
+/// A process's parent, from the kernel.
+#[cfg(target_os = "macos")]
+fn parent_of(pid: u32) -> Option<u32> {
+    // SAFETY: proc_bsdshortinfo is plain data, zeroed then filled by proc_pidinfo up to its own size.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size).then_some(info.pbsi_ppid)
+}
+
+/// A process's parent where this file reads none: holders of one socket stay unplaced unless there is only one.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn parent_of(_pid: u32) -> Option<u32> {
+    None
 }
 
 /// `lsof` by its own path, given a few seconds at most: what it printed, or None.
@@ -243,6 +277,36 @@ fn linux_tcp_pid(port: u16, hub: u16) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn family(links: &[(u32, u32)]) -> impl Fn(u32) -> Option<u32> + '_ {
+        move |pid| links.iter().find(|(child, _)| *child == pid).map(|(_, up)| *up).or(Some(1))
+    }
+
+    #[test]
+    fn the_one_holder_of_a_socket_sends() {
+        assert_eq!(sender_among(&[10], family(&[])), Some(10));
+        assert_eq!(sender_among(&[], family(&[])), None);
+    }
+
+    #[test]
+    fn a_copy_that_starting_a_child_left_holding_the_socket_is_its_parent() {
+        assert_eq!(sender_among(&[10, 11], family(&[(11, 10)])), Some(10));
+        assert_eq!(sender_among(&[11, 10], family(&[(11, 10)])), Some(10), "in either order");
+        assert_eq!(sender_among(&[10, 12, 11], family(&[(11, 10), (12, 11)])), Some(10), "a grandchild too");
+    }
+
+    #[test]
+    fn holders_with_no_common_parent_among_them_send_nothing() {
+        assert_eq!(sender_among(&[10, 20], family(&[])), None);
+        assert_eq!(sender_among(&[10, 11, 20], family(&[(11, 10)])), None, "one of them is no child of the others");
+        assert_eq!(sender_among(&[11, 12], family(&[(11, 10), (12, 10)])), None, "siblings: their parent holds nothing");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_parent_is_read_from_the_kernel() {
+        assert_eq!(parent_of(std::process::id()), Some(std::os::unix::process::parent_id()));
+    }
 
     /// A TCP peer's lookup is tests/peer_tcp.rs's, alone in its binary: a socket another test's child inherits would
     /// name that child.
