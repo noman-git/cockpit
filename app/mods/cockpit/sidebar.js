@@ -580,11 +580,15 @@ export default class Sidebar {
         : state === "connecting" ? "Connecting to the cockpit hub…" : "The runner's cockpit hub is not answering.";
       return [head, div().px(8).pb(8).text_size(TEXT.xs).text_color(k.dim).child(hint)];
     }
-    const { groups, tint } = this.agentGroups(rest, mode);
+    const { groups, tint } = this.agentGroups(rest, mode, cx);
     const tickets = new Map((this.agents.value?.tickets ?? []).map((t) => [t.key, t]));
     const out = [head];
     for (const g of groups) {
       const folded = this.folded.has(g.id);
+      if (mode === "folder" && g.id !== "pinned") {
+        out.push(this.folderBlock(k, g, folded, tint, now, cx, order, { compact, bare }));
+        continue;
+      }
       const time = g.ticket ? tickets.get(g.ticket)?.today : null;
       out.push(
         h_flex()
@@ -624,6 +628,77 @@ export default class Sidebar {
     }
     out.push(div().h(8));
     return out;
+  }
+
+  /** A folder's agents as one block in a light tint of its color with a colored left edge; a folder with no color gets
+   * no tint. The drawn rows' addresses go on `order`. */
+  folderBlock(k, g, folded, tint, now, cx, order, view) {
+    const color = g.color;
+    const fold = (_e, cx) => {
+      folded ? this.folded.delete(g.id) : this.folded.add(g.id);
+      try { localStorage.setItem("cockpit.agents.folded", JSON.stringify([...this.folded])); } catch {}
+      cx.notify();
+    };
+    const menu = () => g.folder && openFolderMenu(g.folder.id, g.folder.machine);
+    const tip = `${folded ? "Unfold" : "Fold"} ${g.label}${g.folder ? " · right-click: rename, color" : ""}`;
+    if (folded) {
+      return h_flex()
+        .id(`blk-${g.id}`)
+        .mt(4)
+        .h(26)
+        .pl(8)
+        .pr(4)
+        .gap(6)
+        .items_center()
+        .rounded(RADIUS.md)
+        .border_l(3)
+        .border_color(color ?? k.border)
+        .when(Boolean(color), (e) => e.bg(alpha(color, 0.08)))
+        .cursor_pointer()
+        .text_size(TEXT.xs)
+        .hover((s) => s.bg(color ? alpha(color, 0.16) : k.accent))
+        .tooltip(tip)
+        .on_click(fold)
+        .on_mouse_down("right", menu)
+        .child(div().flex_none().font_semibold().text_color(color ?? k.mutedFg).child(g.label))
+        .child(div().flex_1())
+        .when(g.members.some((r) => r.stage === "needs_you"), (e) => e.child(StageMark(`blk-${g.id}-needs`, "needs_you", { size: 6 })))
+        .child(div().flex_none().text_color(k.dim).child(String(g.members.length)))
+        .child(h_flex().w(16).flex_none().justify_center().child(Icon("chevron-right", { size: 11, color: k.dim })));
+    }
+    const rows = [];
+    let space;
+    for (const r of g.members) {
+      if (space !== undefined && r.space?.id !== space) rows.push(div().h(1).mx(6).my(4).bg(color ? alpha(color, 0.25) : k.border));
+      space = r.space?.id;
+      order.push(r.address);
+      rows.push(this.agentRow(k, r, now, cx, { color: tint(r), ...view }));
+      rows.push(...this.subRows(k, r, order));
+    }
+    return h_flex()
+      .id(`blk-${g.id}`)
+      .mt(4)
+      .items_stretch()
+      .rounded(RADIUS.md)
+      .border_l(3)
+      .border_color(color ?? k.border)
+      .when(Boolean(color), (e) => e.bg(alpha(color, 0.08)))
+      .child(v_flex().flex_1().min_w(0).py(2).children(rows))
+      .child(
+        v_flex()
+          .id(`blk-${g.id}-fold`)
+          .w(16)
+          .flex_none()
+          .pt(9)
+          .items_center()
+          .rounded(RADIUS.sm)
+          .cursor_pointer()
+          .hover((s) => s.bg(color ? alpha(color, 0.16) : k.accent))
+          .tooltip(tip)
+          .on_click(fold)
+          .on_mouse_down("right", menu)
+          .child(Icon("chevron-down", { size: 11, color: k.dim })),
+      );
   }
 
   /** The spaces, as Herdr's list has them: colored avatar, branch, drag to reorder, its menu on right-click, worktrees
@@ -853,14 +928,20 @@ export default class Sidebar {
 
   /** The agents in groups (pinned, then by folder, ticket or stage), each group in a fixed order: by space as the
    * spaces list has them, then by tab, so an agent keeps its place whatever its state. */
-  agentGroups(rest, mode) {
+  agentGroups(rest, mode, cx) {
     const pinned = rest.filter((r) => this.agents.pins.includes(r.terminal));
     const others = rest.filter((r) => !this.agents.pins.includes(r.terminal));
     const groups = [];
     if (pinned.length) groups.push({ id: "pinned", label: "Pinned", members: pinned });
     const sp = spaces(), ps = panes();
     const colors = this.spaceColors(sp);
-    const fol = (r) => folderOfSpace(r.space?.id, sp, ps);
+    const host = this.worktreeHosts(sp, ps, cx);
+    const folders = new Map();
+    const fol = (r) => {
+      const id = r.space?.id;
+      if (!folders.has(id)) folders.set(id, folderOfSpace(host.get(id) ?? id, sp, ps));
+      return folders.get(id);
+    };
     const tint = (r) => fol(r)?.color ?? colors[r.space?.id] ?? null;
     const byFolder = (r) => mode === "folder" || (mode === "ticket" && !r.ticket);
     const keyOf = (r) => byFolder(r) ? `folder:${fol(r)?.id ?? "none"}` : mode === "ticket" ? r.ticket.key : r.stage;
@@ -884,6 +965,20 @@ export default class Sidebar {
     if (mode === "stage") groups.sort((a, b) => Object.keys(STAGES).indexOf(a.id) - Object.keys(STAGES).indexOf(b.id));
     if (mode !== "stage") groups.sort((a, b) => (a.id === "pinned" ? -1 : b.id === "pinned" ? 1 : (a.order ?? 1e9) - (b.order ?? 1e9)));
     return { groups, tint };
+  }
+
+  /** Each worktree space whose main checkout has a space too, mapped to that space's id: the spaces list puts such a
+   * worktree in its checkout's folder, and the agents follow it there. */
+  worktreeHosts(sp, ps, cx) {
+    const placeOf = (s) => {
+      const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+      return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+    };
+    const repo = (s) => (s.machine ? null : cx ? this.repoOf(placeOf(s), cx) : this.repos.get(placeOf(s)) ?? null);
+    const info = sp.map((s) => ({ s, repo: repo(s) }));
+    const mains = new Map();
+    for (const { s, repo } of info) if (repo && !repo.linked && !mains.has(repo.common)) mains.set(repo.common, s.id);
+    return new Map(info.filter(({ repo }) => repo?.linked && mains.has(repo.common)).map(({ s, repo }) => [s.id, mains.get(repo.common)]));
   }
 
   /** The rail with the spaces list hidden: every agent as its logo in its folder's color, groups in list order with a
