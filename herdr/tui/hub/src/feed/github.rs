@@ -69,7 +69,7 @@ pub fn query(org: &str, merged_since: &str) -> String {
   direct: search(query: "is:pr is:open archived:false user-review-requested:@me", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ url }} }} }}
   mine: search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
-      ... on CheckRun {{ databaseId name status conclusion detailsUrl checkSuite {{ workflowRun {{ databaseId }} }} }}
+      ... on CheckRun {{ databaseId name status conclusion detailsUrl checkSuite {{ workflowRun {{ databaseId workflow {{ name }} }} }} }}
       ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }} }} }} }}
   merged: search(query: "is:pr is:merged author:@me{scope} merged:>={merged_since}", type: ISSUE, first: 50) {{
     nodes {{ ... on PullRequest {{ number url headRefName headRefOid createdAt mergedAt repository {{ name nameWithOwner }} mergeCommit {{ oid }} }} }} }}
@@ -140,7 +140,8 @@ fn or(value: &Value, default: Value) -> Value {
 fn to_pr(node: &Value, direct: &[&str]) -> Value {
     let url = node["url"].as_str().unwrap_or_default();
     let rollup = &node["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
-    let failed: Vec<Value> = list(&rollup["contexts"]["nodes"])
+    let checks = super::github_ci::newest(list(&rollup["contexts"]["nodes"]));
+    let failed: Vec<Value> = checks
         .iter()
         .filter(|c| {
             let state = c["conclusion"].as_str().or_else(|| c["state"].as_str()).unwrap_or_default();
@@ -159,7 +160,12 @@ fn to_pr(node: &Value, direct: &[&str]) -> Value {
         "isDraft": or(&node["isDraft"], json!(false)),
         "isDirect": direct.contains(&url),
         "review": node["reviewDecision"],
-        "ci": rollup["state"],
+        "ci": match () {
+            _ if checks.is_empty() => rollup["state"].clone(),
+            _ if !failed.is_empty() => json!("FAILURE"),
+            _ if !checks.iter().all(|c| super::github_ci::is_done(c)) => json!("PENDING"),
+            _ => json!("SUCCESS"),
+        },
         "failedChecks": failed,
     });
     if let Some(threads) = node["reviewThreads"]["nodes"].as_array() {
@@ -225,6 +231,27 @@ pub fn failed_step(token: &str, slug: &str, job: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_failed_run_of_a_check_leaves_the_pr_green() {
+        let check = |id: u64, conclusion: &str| {
+            json!({"databaseId": id, "name": "unit tests", "status": "COMPLETED", "conclusion": conclusion,
+                "checkSuite": {"workflowRun": {"databaseId": id / 10, "workflow": {"name": "CI"}}}})
+        };
+        let node = json!({"__typename": "PullRequest", "url": "https://github.com/acme/shop/pull/7",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [check(201, "FAILURE"), check(311, "SUCCESS")]}}}}]}});
+        let pr = to_pr(&node, &[]);
+        assert_eq!((&pr["ci"], &pr["failedChecks"]), (&json!("SUCCESS"), &json!([])));
+    }
+
+    #[test]
+    fn a_running_newer_run_leaves_the_pr_pending() {
+        let node = json!({"__typename": "PullRequest", "url": "https://github.com/acme/shop/pull/8",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+                {"databaseId": 201, "name": "unit tests", "status": "COMPLETED", "conclusion": "FAILURE", "checkSuite": {"workflowRun": {"databaseId": 20, "workflow": {"name": "CI"}}}},
+                {"databaseId": 311, "name": "unit tests", "status": "QUEUED", "conclusion": null, "checkSuite": {"workflowRun": {"databaseId": 31, "workflow": {"name": "CI"}}}}]}}}}]}});
+        assert_eq!(to_pr(&node, &[])["ci"], "PENDING");
+    }
 
     fn answer() -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/feed/github.json")).unwrap()

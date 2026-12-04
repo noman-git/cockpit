@@ -19,7 +19,22 @@ fn job_id(check: &Value) -> Option<u64> {
     check["databaseId"].as_u64().filter(|_| check["checkSuite"]["workflowRun"]["databaseId"].as_u64().is_some())
 }
 
-fn is_done(check: &Value) -> bool {
+/// Only the newest run of each check, by workflow and name: a workflow run again on the same commit leaves its older
+/// checks in the rollup, and GitHub numbers check runs in the order it makes them.
+pub fn newest(checks: &[Value]) -> Vec<&Value> {
+    let mut kept: Vec<((&str, String), &Value)> = Vec::new();
+    for check in checks {
+        let key = (check["checkSuite"]["workflowRun"]["workflow"]["name"].as_str().unwrap_or_default(), name(check));
+        match kept.iter_mut().find(|(k, _)| *k == key) {
+            Some(seen) if seen.1["databaseId"].as_u64() < check["databaseId"].as_u64() => seen.1 = check,
+            Some(_) => {}
+            None => kept.push((key, check)),
+        }
+    }
+    kept.into_iter().map(|(_, check)| check).collect()
+}
+
+pub fn is_done(check: &Value) -> bool {
     if check.get("context").is_some() { !matches!(check["state"].as_str(), Some("PENDING" | "EXPECTED")) } else { check["status"] == "COMPLETED" }
 }
 
@@ -53,12 +68,12 @@ pub fn runs(prs: &[Value], prev: &Value, image_job: &str, step: &mut dyn FnMut(&
             continue;
         };
         let commit = &pr["commits"]["nodes"][0]["commit"];
-        let checks = list(&commit["statusCheckRollup"]["contexts"]["nodes"]);
+        let checks = newest(list(&commit["statusCheckRollup"]["contexts"]["nodes"]));
         let Some(oid) = commit["oid"].as_str().filter(|_| !checks.is_empty()) else {
             continue;
         };
         let is_running = checks.iter().any(|c| !is_done(c));
-        let failures: Vec<&Value> = checks.iter().filter(|c| is_done(c) && outcome(c) == "failed").collect();
+        let failures: Vec<&Value> = checks.iter().copied().filter(|c| is_done(c) && outcome(c) == "failed").collect();
         let failed = failures.iter().find(|c| job_id(c).is_some()).or(failures.first()).copied();
         let mut workflows: Vec<String> = Vec::new();
         for check in failures.iter().filter(|c| job_id(c).is_some()) {
@@ -149,6 +164,44 @@ mod tests {
         let runs = runs(&nodes, &Value::Null, "", &mut |_, _| None);
         assert_eq!((runs[0]["outcome"].as_str(), runs[0]["done"].as_u64()), (Some("running"), Some(3)));
         assert!(runs[0]["failed"].get("step").is_none());
+    }
+
+    fn check(id: u64, workflow: &str, name: &str, conclusion: &str) -> Value {
+        json!({"databaseId": id, "name": name, "status": "COMPLETED", "conclusion": conclusion, "detailsUrl": null,
+            "checkSuite": {"workflowRun": {"databaseId": id / 10, "workflow": {"name": workflow}}}})
+    }
+
+    fn one_commit(checks: Vec<Value>) -> Vec<Value> {
+        vec![json!({"headRefName": "me/cart-totals", "repository": {"name": "shop", "nameWithOwner": "acme/shop"},
+            "commits": {"nodes": [{"commit": {"oid": "cafe123", "committedDate": "2026-11-30T10:00:00Z",
+                "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": checks}}}}]}})]
+    }
+
+    #[test]
+    fn only_the_newest_run_of_a_check_counts() {
+        let checks = vec![
+            check(201, "CI", "unit tests", "FAILURE"),
+            check(202, "CI", "lint", "SUCCESS"),
+            check(311, "CI", "unit tests", "SUCCESS"),
+            check(312, "CI", "lint", "SUCCESS"),
+        ];
+        let runs = runs(&one_commit(checks), &Value::Null, "", &mut |_, _| panic!("asked for a failing step"));
+        assert_eq!((runs[0]["outcome"].as_str(), runs[0]["done"].as_u64(), runs[0]["total"].as_u64()), (Some("succeeded"), Some(2), Some(2)));
+        assert!(runs[0].get("failed").is_none());
+    }
+
+    #[test]
+    fn a_newer_failed_run_of_a_check_fails_the_run() {
+        let checks = vec![check(201, "CI", "unit tests", "SUCCESS"), check(311, "CI", "unit tests", "FAILURE")];
+        let runs = runs(&one_commit(checks), &Value::Null, "", &mut |_, _| None);
+        assert_eq!((runs[0]["outcome"].as_str(), runs[0]["failed"]["jobId"].as_str()), (Some("failed"), Some("311")));
+    }
+
+    #[test]
+    fn a_check_of_another_workflow_with_the_same_name_still_counts() {
+        let checks = vec![check(201, "Nightly", "unit tests", "FAILURE"), check(311, "CI", "unit tests", "SUCCESS")];
+        let runs = runs(&one_commit(checks), &Value::Null, "", &mut |_, _| None);
+        assert_eq!((runs[0]["outcome"].as_str(), runs[0]["total"].as_u64()), (Some("failed"), Some(2)));
     }
 
     #[test]
