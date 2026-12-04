@@ -10,6 +10,8 @@ import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
 import { rowsOf, countsOf, agentStatus, needing, showBadge, childTerminals } from "./fleet.js";
 import { option } from "./config.js";
+import { folderOfSpace, TintedLogo, openFolderMenu } from "./my-folders.js";
+import { ContextFeed, tokensLabel, stepChip } from "./my-context.js";
 import { show, showWork, showPanes, screens, layoutName } from "./screens.js";
 import { togglePalette, openRecap, hint, keyFor, keyText, lend } from "./commands.js";
 import { inFront, windowHidden } from "./front.js";
@@ -82,13 +84,14 @@ export function openPalette(cx) {
 
 export default class Sidebar {
   init(_props, cx) {
+    this.hideSpaces = _props?.spaces === false;
     this.spaces = DEFAULT_SPACES;
     this.counts = {};
     this.place = null;
     this.width = 268;
     this.hover = new Hover();
     this.flashes = new Flashes();
-    this.folded = new Set();
+    try { this.folded = new Set(JSON.parse(localStorage.getItem("cockpit.agents.folded") ?? "[]")); } catch { this.folded = new Set(); }
     this.repos = new Map();
     this.machineList = [];
     this.refreshMachines(cx);
@@ -96,6 +99,8 @@ export default class Sidebar {
     this.drag = null;
     this.update = null;
     this.agents = new AgentsModel();
+    this.context = new ContextFeed();
+    this.context.start(cx, () => this.agents.rows ?? []);
     this.agents.loadPins();
     this.agents.follow(cx, (value, before, cx) => this.agentsChanged(value, before, cx));
     this.unlend = lend(() => (this.agents.state === "live" ? this.agents.value : null));
@@ -198,14 +203,14 @@ export default class Sidebar {
     const waiting = rows.filter((r) => r.stage === "needs_you");
     // Home and Needs answer them on their own cards: there the waiting agents stay in the list below. Without the hub
     // nothing answers in place, so they stay in the list too.
-    const band = active === "home" || active === "needs" || model.down ? [] : waiting;
+    const band = [];
     if (!model.down) showBadge(needing(rows).length, option("dockBadge", true) !== false);
     // Agent keys follow the agent rows as drawn: the band, then the list with folded groups skipped and sub-agents after
     // their parent. An agent drawn twice keeps its first place, and one on another machine is skipped.
     const order = [];
     const list = rail
-      ? this.railRows(k, rows, order)
-      : [UndoRow("band-undo", model), ...this.bandRows(k, band, order), ...this.agentRows(k, rows, band, cx, order), ...this.spaceRows(k, cx)].filter(Boolean);
+      ? (this.hideSpaces ? this.agentRail(k, rows, order) : this.railRows(k, rows, order))
+      : [UndoRow("band-undo", model), ...this.bandRows(k, band, order), ...this.agentRows(k, rows, band, cx, order), ...(this.hideSpaces ? [] : this.spaceRows(k, cx))].filter(Boolean);
     const remote = new Set(rows.filter((r) => r.remote).map((r) => r.address));
     setAgentOrder([...new Set(order)].filter((a) => !remote.has(a)));
 
@@ -447,7 +452,8 @@ export default class Sidebar {
   }
 
   /** An agent's row: its mark, title, what stands out (CI, PR, changes), how long; hover for its recap. */
-  agentRow(k, r, now, cx, { indent = 0 } = {}) {
+  agentRow(k, r, now, cx, { indent = 0, color = null, compact = false, bare = false } = {}) {
+    compact = compact || bare;
     const id = `ag-${r.terminal}`;
     const hovered = this.hover.is(id);
     const pinned = this.agents.pins.includes(r.terminal);
@@ -465,7 +471,7 @@ export default class Sidebar {
     const row = h_flex()
       .id(id)
       .relative()
-      .min_h(parts.length ? 42 : 30)
+      .min_h(parts.length && !compact ? 42 : 30)
       .py(4)
       .pl(8 + indent)
       .pr(8)
@@ -481,14 +487,14 @@ export default class Sidebar {
       .on_click((_e, cx) => this.agents.go(cx, r))
       .on_mouse_down("right", () => this.agents.menu(r))
       .child(h_flex().w(14).flex_none().justify_center().child(StageMark(id, r.stage, { status: r.status, background: r.background })))
-      .child(AgentLogo(r, { size: 14, tooltip: r.agent_name, id: `${id}-logo` }))
+      .child(TintedLogo(r, color, { size: 14, tooltip: bare ? `${r.agent_name ?? "agent"} · ${r.space?.name ?? ""}` : r.agent_name, id: `${id}-logo` }))
       .child(
         v_flex()
           .flex_1()
           .min_w(0)
           .gap(1)
-          .child(div().truncate().text_size(TEXT.base).text_color(r.stage === "idle" || r.stage === "merged" ? k.mutedFg : k.foreground).child(r.title || r.tab?.name || r.address))
-          .when(parts.length > 0, (e) => e.child(h_flex().min_w(0).gap(6).text_size(TEXT.xs).text_color(k.mutedFg).children(parts))),
+          .when(!bare, (e) => e.child(div().truncate().text_size(TEXT.base).text_color(r.stage === "idle" || r.stage === "merged" ? k.mutedFg : k.foreground).child(compact ? (r.space?.name || r.agent_name || "agent") : (r.title || r.tab?.name || r.address))))
+          .when(parts.length > 0 && !compact, (e) => e.child(h_flex().min_w(0).gap(6).text_size(TEXT.xs).text_color(k.mutedFg).children(parts))),
       )
       .when(hovered, (e) =>
         e.child(
@@ -504,6 +510,9 @@ export default class Sidebar {
       .when(!hovered, (e) =>
         e
           .when(Boolean(r.unread), (el) => el.child(div().size(6).flex_none().rounded(3).bg(stageColor(r.stage))))
+          .when(Boolean(stepChip(this.context.stepOf(r.session))), (el) => { const [txt, col, tip] = stepChip(this.context.stepOf(r.session)); return el.child(div().id(`${id}-step`).flex_none().px(4).rounded(4).border(1).border_color(col + "99").text_size(TEXT.xs).font_family("Geist Mono").text_color(col).tooltip(tip).child(txt)); })
+          .when(Boolean(tokensLabel(this.context.of(r.session))), (el) => el.child(div().id(`${id}-ctx`).flex_none().text_size(TEXT.xs).text_color(k.mutedFg)
+            .tooltip(`Context: ${(this.context.of(r.session) ?? 0).toLocaleString()} tokens at its last reply`).child(tokensLabel(this.context.of(r.session)))))
           .child(div().flex_none().text_size(TEXT.xs).text_color(r.stage === "snoozed" ? k.info : k.dim).child(r.stage === "snoozed" ? r.snoozed?.label?.replace("until ", "") ?? "" : r.stage === "dismissed" ? "dismissed" : dur(now - (r.since ?? now)))),
       );
     const tracked = this.hover.track(row, id);
@@ -514,7 +523,7 @@ export default class Sidebar {
       .child(div().text_size(TEXT.sm).text_color(recap ? k.foreground : k.mutedFg).child(recap || (r.recap?.running ? "Recapping…" : r.said || "No recap yet: right-click › Recap.")))
       .child(h_flex().flex_wrap().gap(4).children(Chips(r, { id: `${id}-hc` })))
       .child(div().text_size(TEXT.xs).text_color(k.dim).child(`${r.agent_name ? `${r.agent_name} · ` : ""}${r.driven ? `A session cockpit drives · ${String(r.cwd ?? "").split("/").pop()}` : `${r.space?.name ?? ""} · ${r.tab?.name ?? ""}`}${r.cost ? ` · ~$${r.cost.toFixed(2)} estimated` : ""}${r.context ? ` · context ${Math.round(r.context)}%` : ""}`));
-    return HoverCard(`${id}-hover`, tracked, card, { width: 340, openDelay: 650 });
+    return compact ? tracked : HoverCard(`${id}-hover`, tracked, card, { width: 340, openDelay: 650 });
   }
 
   /** Sub-agents an agent started (`hc run`), under it with tree lines, their addresses pushed on `order`; a click peeks. */
@@ -545,14 +554,20 @@ export default class Sidebar {
   agentRows(k, rows, band, cx, order) {
     const now = Date.now();
     const rest = rows.filter((r) => !band.includes(r));
-    const mode = shared("cockpit.agents.group") ?? "ticket";
-    const MODES = { ticket: ["ticket", "By ticket"], space: ["layers", "By space"], stage: ["list-ordered", "By whose move"] };
-    const next = { ticket: "space", space: "stage", stage: "ticket" }[mode] ?? "ticket";
+    const MODES = { folder: ["folder", "By folder"], ticket: ["ticket", "By ticket"], stage: ["list-ordered", "By whose move"] };
+    const stored = shared("cockpit.agents.group");
+    const mode = MODES[stored] ? stored : "folder";
+    const next = { folder: "ticket", ticket: "stage", stage: "folder" }[mode];
+    const VIEWS = { full: ["eye", "Names and summaries"], short: ["scan-eye", "Space names only"], bare: ["eye-off", "No names"] };
+    const view = { true: "short", bare: "bare" }[String(shared("cockpit.agents.compact"))] ?? "full";
+    const nextView = { full: "short", short: "bare", bare: "full" }[view];
+    const compact = view === "short", bare = view === "bare";
     const head = SectionHeader("Agents", {
       count: rows.length || undefined,
       action: h_flex()
         .gap(2)
         .child(Button("agents-recap", { icon: "sparkles", variant: "ghost", size: "icon-sm", tooltip: hint("Recap of every agent", "cockpit.recap"), onClick: () => openRecap() }))
+        .child(Button("agents-compact", { icon: VIEWS[view][0], variant: "ghost", size: "icon-sm", tooltip: `${VIEWS[view][1]} · click for ${VIEWS[nextView][1].toLowerCase()}`, onClick: () => setShared("cockpit.agents.compact", { full: false, short: true, bare: "bare" }[nextView]) }))
         .child(Button("agents-group", { icon: MODES[mode][0], variant: "ghost", size: "icon-sm", tooltip: `${MODES[mode][1]} · click for ${MODES[next][1].toLowerCase()}`, onClick: () => setShared("cockpit.agents.group", next) })),
     });
     if (!rows.length) {
@@ -565,24 +580,8 @@ export default class Sidebar {
         : state === "connecting" ? "Connecting to the cockpit hub…" : "The runner's cockpit hub is not answering.";
       return [head, div().px(8).pb(8).text_size(TEXT.xs).text_color(k.dim).child(hint)];
     }
-    const pinned = rest.filter((r) => this.agents.pins.includes(r.terminal));
-    const others = rest.filter((r) => !this.agents.pins.includes(r.terminal));
-    const groups = [];
-    if (pinned.length) groups.push({ id: "pinned", label: "Pinned", members: pinned });
-    const keyOf = (r) => (mode === "ticket" ? r.ticket?.key ?? `space:${r.space?.id}` : mode === "space" ? `space:${r.space?.id}` : r.stage);
-    for (const r of others) {
-      const id = keyOf(r);
-      let g = groups.find((x) => x.id === id);
-      if (!g) {
-        const t = mode === "ticket" ? r.ticket : null;
-        const label = t ? t.key : mode === "stage" ? STAGES[r.stage]?.label ?? r.stage : r.space?.name || "Agents";
-        g = { id, label, title: t?.title, url: t?.url, ticket: t?.key, stage: mode === "stage" ? r.stage : null, members: [] };
-        groups.push(g);
-      }
-      g.members.push(r);
-    }
+    const { groups, tint } = this.agentGroups(rest, mode);
     const tickets = new Map((this.agents.value?.tickets ?? []).map((t) => [t.key, t]));
-    if (mode === "stage") groups.sort((a, b) => Object.keys(STAGES).indexOf(a.id) - Object.keys(STAGES).indexOf(b.id));
     const out = [head];
     for (const g of groups) {
       const folded = this.folded.has(g.id);
@@ -601,13 +600,15 @@ export default class Sidebar {
           .hover((s) => s.bg(k.accent))
           .on_click((_e, cx) => {
             folded ? this.folded.delete(g.id) : this.folded.add(g.id);
+            try { localStorage.setItem("cockpit.agents.folded", JSON.stringify([...this.folded])); } catch {}
             cx.notify();
           })
-          .on_mouse_down("right", () => g.url && run("cockpit.target:" + g.url))
+          .on_mouse_down("right", () => g.folder ? openFolderMenu(g.folder.id, g.folder.machine) : g.url && run("cockpit.target:" + g.url))
+          .when(Boolean(g.folder), (e) => e.tooltip("Right-click: rename, color"))
           .when(Boolean(g.stage), (e) => e.child(StageMark(`grp-${g.id}`, g.stage, { size: 6 })))
           .when(Boolean(g.ticket), (e) => e.child(Icon("ticket", { size: 12, color: k.info })))
           .child(div().flex_none().font_semibold().text_color(g.stage ? stageColor(g.stage) : k.mutedFg).child(g.label))
-          .children(providersOf(g.members).map((p) => AgentLogo(p, { size: 11, tooltip: p.name, id: `grp-${g.id}-${p.icon}` })))
+          .children(providersOf(g.members).map((p) => TintedLogo(p, g.color, { size: 11, tooltip: p.name, id: `grp-${g.id}-${p.icon}` })))
           .when(Boolean(g.title), (e) => e.child(div().flex_1().min_w(0).truncate().text_color(k.dim).child(g.title)))
           .when(!g.title, (e) => e.child(div().flex_1()))
           .when(Boolean(time), (e) => e.child(div().flex_none().text_color(k.dim).tooltip(`Agents worked ${hours(time)} on it today`).child(hours(time))))
@@ -617,7 +618,7 @@ export default class Sidebar {
       if (folded) continue;
       for (const r of g.members) {
         order.push(r.address);
-        out.push(this.agentRow(k, r, now, cx));
+        out.push(this.agentRow(k, r, now, cx, { color: tint(r), compact, bare }));
         out.push(...this.subRows(k, r, order));
       }
     }
@@ -848,6 +849,78 @@ export default class Sidebar {
     }
     if (changed) setShared("space.colors", kept);
     return Object.fromEntries(Object.entries(kept).map(([id, c]) => [id, c.startsWith("#") ? c : MARK[c] ?? c]));
+  }
+
+  /** The agents in groups (pinned, then by folder, ticket or stage), each group in a fixed order: by space as the
+   * spaces list has them, then by tab, so an agent keeps its place whatever its state. */
+  agentGroups(rest, mode) {
+    const pinned = rest.filter((r) => this.agents.pins.includes(r.terminal));
+    const others = rest.filter((r) => !this.agents.pins.includes(r.terminal));
+    const groups = [];
+    if (pinned.length) groups.push({ id: "pinned", label: "Pinned", members: pinned });
+    const sp = spaces(), ps = panes();
+    const colors = this.spaceColors(sp);
+    const fol = (r) => folderOfSpace(r.space?.id, sp, ps);
+    const tint = (r) => fol(r)?.color ?? colors[r.space?.id] ?? null;
+    const byFolder = (r) => mode === "folder" || (mode === "ticket" && !r.ticket);
+    const keyOf = (r) => byFolder(r) ? `folder:${fol(r)?.id ?? "none"}` : mode === "ticket" ? r.ticket.key : r.stage;
+    for (const r of others) {
+      const id = keyOf(r);
+      let g = groups.find((x) => x.id === id);
+      if (!g) {
+        const t = mode === "ticket" ? r.ticket : null;
+        const fo = byFolder(r) ? fol(r) : null;
+        const label = t ? t.key : byFolder(r) ? fo?.name ?? "No folder" : STAGES[r.stage]?.label ?? r.stage;
+        g = { id, label, title: t?.title, url: t?.url, ticket: t?.key, stage: mode === "stage" ? r.stage : null, color: fo?.color ?? null, folder: fo, order: fo ? fo.order : 1e9, members: [] };
+        groups.push(g);
+      }
+      g.members.push(r);
+    }
+    const sp_ = new Map(sp.map((s, i) => [s.id, i]));
+    const tabAt = (r) => (sp.find((s) => s.id === r.space?.id)?.tabs ?? []).findIndex((t) => t.id === r.tab?.id);
+    const place = (r) => [sp_.get(r.space?.id) ?? 1e9, tabAt(r), String(r.address)];
+    const cmp = (a, b) => { const x = place(a), y = place(b); return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2]); };
+    for (const g of groups) g.members.sort(cmp);
+    if (mode === "stage") groups.sort((a, b) => Object.keys(STAGES).indexOf(a.id) - Object.keys(STAGES).indexOf(b.id));
+    if (mode !== "stage") groups.sort((a, b) => (a.id === "pinned" ? -1 : b.id === "pinned" ? 1 : (a.order ?? 1e9) - (b.order ?? 1e9)));
+    return { groups, tint };
+  }
+
+  /** The rail with the spaces list hidden: every agent as its logo in its folder's color, groups in list order with a
+   * line between them, its state as a mark in the corner. Folded groups stay folded. */
+  agentRail(k, rows, order) {
+    const MODES = { folder: 1, ticket: 1, stage: 1 };
+    const stored = shared("cockpit.agents.group");
+    const { groups, tint } = this.agentGroups(rows, MODES[stored] ? stored : "folder");
+    const out = [];
+    groups.forEach((g, n) => {
+      if (n > 0) out.push(div().h(1).mx(10).my(4).bg(k.border));
+      if (this.folded.has(g.id)) {
+        out.push(h_flex().id(`rail-grp-${g.id}`).h(22).justify_center().items_center().text_size(TEXT.xs).text_color(k.dim).tooltip(`${g.label} · ${g.members.length} folded`).child(`+${g.members.length}`));
+        return;
+      }
+      for (const r of g.members) {
+        order.push(r.address);
+        const focusedNow = focused()?.terminal === r.address;
+        out.push(
+          h_flex()
+            .id(`rail-ag-${r.terminal}`)
+            .h(30)
+            .relative()
+            .justify_center()
+            .items_center()
+            .rounded(RADIUS.md)
+            .cursor_pointer()
+            .when(focusedNow, (e) => e.bg(k.selected))
+            .when(!focusedNow, (e) => e.hover((s) => s.bg(k.accent)))
+            .tooltip(`${g.label} · ${r.space?.name ?? ""}${tokensLabel(this.context.of(r.session)) ? ` · ${tokensLabel(this.context.of(r.session))}` : ""}`)
+            .on_click((_e, cx) => this.agents.go(cx, r))
+            .child(TintedLogo(r, tint(r), { size: 16 }))
+            .child(div().absolute().top(3).right(8).child(StageMark(`rail-ag-${r.terminal}-mark`, r.stage, { size: 7, status: r.status, background: r.background }))),
+        );
+      }
+    });
+    return out;
   }
 
   /** The rail: a dot per waiting agent, then the spaces as avatars with their status. `order` gets the waiting agents,
