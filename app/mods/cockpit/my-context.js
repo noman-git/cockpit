@@ -3,6 +3,7 @@
 // step from the work-graph helper (~/code/work-graph). No hooks, no model calls.
 
 import { checking, exec, home } from "herdr";
+import * as hub from "./hub.js";
 
 const EVERY_MS = 8000;
 
@@ -70,7 +71,7 @@ export class ContextFeed {
       if (!ids.length) return;
       try {
         const [r, st] = await Promise.all([
-          exec("sh", ["-c", LAST_USAGE, "sh", ...ids], { timeout: 8000 }),
+          exec(await hub.tool("sh"), ["-c", LAST_USAGE, "sh", ...ids], { timeout: 8000 }),
           exec(`${home()}/.local/bin/work-graph`, ["steps", ...ids], { timeout: 8000 }).catch(() => ({ code: 1, stdout: "" })),
         ]);
         const by = usageOf(r.stdout);
