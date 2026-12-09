@@ -19,7 +19,7 @@ import { layoutName, CHAT_SUBJECT } from "./screens.js";
 import { lent, panelOpen } from "./commands.js";
 import { findNode, openPanel, closePanel } from "./status.js";
 import { LANG } from "./codeblock.js";
-import { editor as editorName, editorLabel } from "./editor.js";
+import { editor as editorName, editorLabel, editorCommand, NVIM } from "./editor.js";
 import { offsetOf, lineAt, lineSpan, tabLabels, findAll, nearest, lineChanges, PAIRS, continueList, commentOf, toggleComment, moveLines, facts, editorconfig } from "./editing.js";
 import { bytes } from "./diff.js";
 import { MOD } from "./mod.js";
@@ -43,6 +43,9 @@ const dirOf = (p) => p.replace(/\/[^/]*$/, (_part, at) => at === 0 || (at === 2 
 const nameOf = (p) => p.split(/[\\/]/).pop();
 const mono = () => settings().font_family ?? "Menlo";
 
+/** Local addition: files that keep Cockpit's own view (Markdown preview, pictures, other binary files) when the editor is herdr-nvim. */
+const VIEW_ONLY = /\.(md|markdown|mdx|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|heic|pdf|mp4|mov|webm|mp3|wav|zip|gz|tgz|tar|woff2?|ttf|otf)$/i;
+
 /** Where the reading layout's side panel keeps the file it shows: {file, line, col, temporary, terminal, at, back}. */
 export const CODE_PANEL = "cockpit.code.panel";
 /** A file for an editor pane already open in a tab: {tab, file, line, col, temporary, at}. */
@@ -65,6 +68,11 @@ export async function openCode(file, { terminal, line, col, temporary = false } 
   // Beside the given agent, else beside the terminal of the tab in view (the editor itself may have the focus).
   const here = focused()?.tab ?? null;
   const beside = terminal ? all.find((p) => p.terminal === terminal) : (all.find((p) => p.focused && p.terminal) ?? all.find((p) => p.tab === here && p.terminal));
+  if (!temporary && !VIEW_ONLY.test(file) && layoutName() !== "cockpit-chat" && (await editorName().catch(() => null)) === NVIM) {
+    const at = line ? [String(line), ...(col ? [String(col)] : [])] : [];
+    const r = await exec(editorCommand(NVIM), [...(beside?.pane ? ["--pane", beside.pane] : []), file, ...at]).catch(() => null);
+    if (r?.code === 0) return;
+  }
   const spec = { file, line: line ?? null, col: col ?? null, temporary: Boolean(temporary), at: Date.now() };
   if (layoutName() === "cockpit-chat") {
     const showing = findNode(layout(), "panel-body")?.active ?? null;
@@ -90,8 +98,8 @@ export async function openCode(file, { terminal, line, col, temporary = false } 
 /** Opens a file in the person's own editor, at a line when it takes one. */
 export async function openOutside(file, line = null) {
   const name = await editorName();
-  const at = ["code", "cursor", "windsurf"].includes(name) ? ["-g", `${file}${line ? `:${line}` : ""}`] : [file];
-  const r = await hub.execCommand(name, at).catch(() => null);
+  const at = ["code", "cursor", "windsurf"].includes(name) ? ["-g", `${file}${line ? `:${line}` : ""}`] : name === NVIM && line ? [file, String(line)] : [file];
+  const r = await hub.execCommand(editorCommand(name), at).catch(() => null);
   if (r?.code !== 0) await exec("open", [file]).catch(() => null);
 }
 

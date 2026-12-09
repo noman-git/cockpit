@@ -1,10 +1,16 @@
 // Open in editor: a folder in the person's editor, on this machine or over SSH for a remote space (VS Code's and
 // Cursor's Remote-SSH). The editor is the cockpit config's `editor` (code, cursor, zed, ...), else VS Code.
 
-import { exec, readTextFile, hc, window as win } from "herdr";
+import { exec, readTextFile, hc, home, window as win } from "herdr";
 import * as hub from "./hub.js";
 
-const APPS = { code: "Visual Studio Code", cursor: "Cursor", zed: "Zed", windsurf: "Windsurf", subl: "Sublime Text" };
+const APPS = { code: "Visual Studio Code", cursor: "Cursor", zed: "Zed", windsurf: "Windsurf", subl: "Sublime Text", "herdr-nvim": "nvim" };
+
+/** Local addition: `herdr-nvim` (my-herdr-config) opens a file in nvim in a split beside the focused pane. */
+export const NVIM = "herdr-nvim";
+
+/** The program to run for the editor `name`: herdr-nvim from ~/.local/bin, which the app's PATH may not have. */
+export const editorCommand = (name) => (name === NVIM ? `${home()}/.local/bin/${NVIM}` : name);
 
 /**
  * The config's `editor`, one command: from the resolved copy in the cache (plain JSON), else the file as written when it
@@ -43,7 +49,7 @@ export async function openInEditor(folder, machine = null) {
     const r = await hub.execCommand(name, ["--folder-uri", uri]).catch(() => null);
     return r?.code === 0 ? null : `${name} could not open ${machine}:${folder}`;
   }
-  const r = await hub.execCommand(name, [folder]).catch(() => null);
+  const r = await hub.execCommand(editorCommand(name), [folder]).catch(() => null);
   if (r?.code === 0) return null;
   const app = APPS[name] ?? name;
   // An editor whose command isn't on the PATH still opens by its app name on macOS.
