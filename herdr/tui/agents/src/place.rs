@@ -179,10 +179,36 @@ fn exe_of(pid: u32) -> Option<PathBuf> {
     (n > 0).then(|| PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
 }
 
-/// macOS keeps no mark of a deleted executable: the path the process table names no longer being there says it.
+/// macOS keeps no mark of a deleted executable: the path the process table names no longer being there says it, and
+/// so does a file there written after the process started, as when an app updates itself in place while it runs.
 #[cfg(target_os = "macos")]
-fn gone_from_disk(_pid: u32, listed: &str) -> bool {
-    Path::new(listed).is_absolute() && !Path::new(listed).exists()
+fn gone_from_disk(pid: u32, listed: &str) -> bool {
+    let path = Path::new(listed);
+    if !path.is_absolute() {
+        return false;
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => started(pid).is_some_and(|start| written_after(&meta, start)),
+        Err(_) => true,
+    }
+}
+
+/// When the process `pid` started, from the kernel.
+#[cfg(target_os = "macos")]
+fn started(pid: u32) -> Option<std::time::SystemTime> {
+    // SAFETY: proc_bsdinfo is plain data, zeroed then filled by proc_pidinfo up to its own size.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size)
+        .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(info.pbi_start_tvsec) + std::time::Duration::from_micros(info.pbi_start_tvusec))
+}
+
+/// Whether the file was made or written after `start`: an install puts a new file there, a copy that keeps the old
+/// times still gets a new creation time.
+#[cfg(target_os = "macos")]
+fn written_after(meta: &std::fs::Metadata, start: std::time::SystemTime) -> bool {
+    [meta.created(), meta.modified()].into_iter().flatten().any(|t| t > start)
 }
 
 /// Linux marks a binary replaced or removed since it started: its link reads "(deleted)".
@@ -536,6 +562,23 @@ mod tests {
 
     fn table(rows: &[(u32, u32, &str)]) -> HashMap<u32, (u32, String)> {
         rows.iter().map(|(p, pp, n)| (*p, (*pp, n.to_string()))).collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_written_after_its_process_started_is_an_update() {
+        let own = std::process::id();
+        let start = started(own).expect("the test's own start");
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("Herdr");
+        std::fs::write(&fresh, "new build").unwrap();
+        assert!(gone_from_disk(own, fresh.to_str().unwrap()), "installed after the process started");
+        assert!(!gone_from_disk(own, "/bin/sh"), "older than the process");
+        assert!(gone_from_disk(own, dir.path().join("missing").to_str().unwrap()), "no file at the path");
+        assert!(!gone_from_disk(own, "Herdr"), "a bare name says nothing");
+        let meta = std::fs::metadata(&fresh).unwrap();
+        assert!(written_after(&meta, start));
+        assert!(!written_after(&meta, std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
     }
 
     #[test]
