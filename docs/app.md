@@ -285,19 +285,20 @@ the tab, `agent` = the focused agent alone), the apps · the `status` bar; in `w
 `panel-body`: `show`, `review`, `runbook-panel` (`runbook {scope: "focused"}`), `files`, `changes`, then the `activity`
 bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown only while prompts are queued).
 
-- **Home** (`home.js`, hub view `home` from `cli/src/home.rs`): a dashboard. A greeting with one line of counts, KPI
-  tiles (agents needing you, reviews for you, your PRs, merged this week, agent spend, estimated), the NEXT MOVE callout
-  (only an agent waiting on you: its question with its choices as buttons and a reply field), the agents by stage as wrapped
-  cards (empty stages on one line; the agents pinned here or in the sidebar first, in a Pinned row, out of their stage's
-  row but still in its counts; pins live in the shared `cockpit.pins`), then your PRs no agent works on (to fix, to
-  land). On the right: Up next (meetings),
-  Apps (each pinned app in a few words, a click away) and Activity (the hub's events of the last days). "Needs you" means
-  agents only. With no card picked, the keys act on the NEXT MOVE agent, except `1–9`, which answer only a card moved to.
-  Keys: `j k h l` move, `⏎` go, `1–9` answer the card moved to or clicked, `t` reply, `f` the agent beside the board, `m` merge, `a` archive (tab
-  settled, Undo on the toast), `o` PR, `p` pin, `r` recap, `s` snooze, `q` queue, `x` dismiss the card moved to (it leaves Needs you until it asks
-  something new, Undo on the toast; on a dismissed card it brings it back), `x` twice stop a working agent's turn, `n`
-  new agent (the Start work dialog); right-click for the rest.
-- **Status bar** (`status.js`): Home's counts (`fleet.counts`, each a click) on the left; on the right the agent in
+- **Home** (`home.js`, hub view `home` from `cli/src/home.rs`, words from `homelines.js`): two columns, one line each.
+  On the left the agents (needs you, failed, working, done; dismissed ones and done ones in an archived tab left out),
+  each ending in its question or its branch's PR in the PR column's words; on the right my PRs (the view's `prs`, drafts
+  too) and the reviews asked of me (`asked`). A PR's word is the first that holds: conflict, `<check> failed`, changes
+  asked, CI running, draft, needs review, behind `<base>`, blocked by rules, ready to merge. Each header shows colored
+  counts per tone. A click or `⏎` opens one line's details under it and closes the one open: an agent's question with
+  its choices and Reply, a PR's failed check and log line (`failed_tests`, `ci_log`), its reviewers and threads
+  (`pr_merge`, `review_threads`) with Send to agent (`fix_ci`, else `address_review`), Start agent, Rerun failed,
+  Merge… and Open on GitHub. The hovered line offers its one action (Merge, Send to agent, Start agent, Review with an
+  agent, Go to agent). Keys: `j k` move, `⏎` open, a digit answers the line moved to or clicked, `t` reply, `m` merge,
+  `s` send to the agent (or start one), `o` PR, `g` go to agent, `f` the agent beside Home, `a` archive, `p` pin, `r`
+  recap, `q` queue, `x` dismiss the line moved to (twice: stop a working agent's turn), `n` new agent; right-click for
+  the rest. The restart banner, Start work's runs and the hub-down and getting-started states sit above the columns.
+- **Status bar** (`status.js`): Home's counts (`fleet.counts`, each a click) on the left, then a PRs chip with my PRs' counts by tone (✕ ◐ ○ ✓, drafts left out) and the reviews asked of me (`?`), a click to Home; on the right the agent in
   view's (`agentInView`: the agent block's while one is on screen, else the focused pane's, else one in the tab in
   front; never the first agent Herdr names for its blocks when that tab runs none) branch, ↑↓ and files, its links
   (the agents view's `links`: PRs, ticket, CI, deploy dashboard and run, then the

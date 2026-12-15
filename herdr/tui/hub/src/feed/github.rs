@@ -67,7 +67,7 @@ pub fn query(org: &str, merged_since: &str) -> String {
         r#"query {{
   review: {review}
   direct: search(query: "is:pr is:open archived:false user-review-requested:@me", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ url }} }} }}
-  mine: search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
+  mine: search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} mergeStateStatus reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       ... on CheckRun {{ databaseId name status conclusion detailsUrl checkSuite {{ workflowRun {{ databaseId workflow {{ name }} }} }} }}
       ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }} }} }} }}
@@ -170,6 +170,9 @@ fn to_pr(node: &Value, direct: &[&str]) -> Value {
     });
     if let Some(threads) = node["reviewThreads"]["nodes"].as_array() {
         pr["threads"] = json!(threads.iter().filter(|t| t["isResolved"] != true).count());
+    }
+    if let Some(merge) = node["mergeStateStatus"].as_str() {
+        pr["merge"] = json!(merge);
     }
     for (field, key) in [("branch", "headRefName"), ("base", "baseRefName"), ("headOid", "headRefOid")] {
         if let Some(value) = node[key].as_str() {
@@ -332,6 +335,14 @@ mod tests {
         );
         assert_eq!(github.mine[1]["ci"], Value::Null);
         assert_eq!(github.mine_nodes.len(), 2);
+    }
+
+    #[test]
+    fn my_prs_carry_github_s_merge_state() {
+        let node = json!({"__typename": "PullRequest", "url": "https://github.com/acme/api/pull/7", "number": 7, "mergeStateStatus": "BEHIND"});
+        assert_eq!(to_pr(&node, &[])["merge"], "BEHIND");
+        assert!(to_pr(&json!({"__typename": "PullRequest", "url": "u"}), &[]).get("merge").is_none());
+        assert!(query("acme", "2026-10-01").contains("{PR_BASE} mergeStateStatus".replace("{PR_BASE}", PR_BASE).as_str()));
     }
 
     #[test]

@@ -1,88 +1,71 @@
-// Home, the first screen: today's numbers, the next move (the longest-waiting question, answered right there), the
-// agents and PRs in four columns by whose move it is (Needs you, Working, Ready to land, Done), the agents a restart
-// stopped, and the week's delivery. Built after jkuepker's Board; the agents come from the hub's `agents` view joined
-// with Herdr's live list, the PRs and numbers from the `home` view.
+// Home, the first screen: the agents in one column and my PRs and the reviews asked of me in the other, one line each
+// with one status word, colored counts in each header. A click or Enter opens one line's details (an agent's question
+// with its choices, a PR's failed check, reviews and threads); the hovered line offers its one action. The agents come
+// from the hub's `agents` view joined with Herdr's live list, the PRs from the `home` view; `homelines.js` words them.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
 import { run, spaces, setShared, layout } from "herdr";
-import { show } from "./sidebar.js";
 import { findNode } from "./status.js";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { fleet, goToAgent, agentAct, refuseRemoteAgent, answerPayload, changed, CHANGED } from "./fleet.js";
 import { inFront } from "./front.js";
 import { AllowsBlock, PlanRow, openPlan, confirmUnasked, takeConfirm, unaskedChoice, pinsNow, togglePinOf, dismissable } from "./agentsui.js";
-import { showWork, layoutName } from "./screens.js";
+import { layoutName } from "./screens.js";
 import { keyFor, keyText, available } from "./commands.js";
 import { openStart } from "./start.js";
-import { failing } from "./fresh.js";
 import { take } from "./person.js";
 import { Started } from "./doctor.js";
-import { openUsage, spendTile } from "./usage.js";
-import {
-  tokens, TEXT, RADIUS, alpha, Icon, Spinner, Button, Kbd, TextField, Toaster, Flashes, Hover, AlertDialog, HubDown, openMenu,
-  Progress, Mono, dur, Chip, CountPill, StageHeading, Metric, Callout, ToneButton, Skeleton, StatTile, Card, Sparkline, AgentLogo, installPanel,
-} from "./ui.js";
+import { TONE, agentLines, prLines, prsOf, reviewLines, agentCounts, prCounts, hoverAction } from "./homelines.js";
+import { tokens, TEXT, RADIUS, alpha, Icon, Spinner, Button, TextField, Toaster, Flashes, AlertDialog, HubDown, openMenu, Mono, dur, Chip, Callout, ToneButton, Skeleton, installPanel } from "./ui.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
 const following = sharing(hub.subscribe);
 
-/** An event's row, brought into view in its app. */
-function cx_go(e) {
-  hub.go({ app: e.app, key: e.key }).catch(() => {});
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** A line's key made safe for an element id. */
+const idOf = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, "_");
+
+/** Home's width under which its two columns stack: a column narrower than about 520 px leaves a title no room. */
+const STACK_BELOW = 1100;
+
+/** How long a fetched detail is kept before an opened line asks again. */
+const FRESH_MS = 60_000;
+
+/** The key hints under the columns. */
+const HINTS = [
+  ["j k", "move"],
+  ["⏎", "open"],
+  ["m", "merge"],
+  ["s", "send to agent"],
+  ["o", "open on GitHub"],
+  ["g", "go to agent"],
+  ["n", "new agent"],
+];
+
+/** An agent row as `homelines.js` reads it, from an agent `fleet` joined. */
+function rowOf(a) {
+  return {
+    terminal: a.handle,
+    title: a.title,
+    repo: a.repo ?? a.space_name ?? "",
+    branch: a.branch,
+    status: a.status ?? "idle",
+    question: a.question,
+    waits: a.waits,
+    pr: a.pr,
+    ci: { state: a.ci === "running" || a.checks?.done < a.checks?.total ? "running" : a.ci },
+    since: a.since,
+    waiting_since: a.row?.waiting_since ?? null,
+    agent: a,
+  };
 }
 
-const DEFAULT_PINNED = ["inbox", "to-do", "runbook", "meetings"];
-const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** Home's overview: each pinned app in a few words, from the view the app itself draws. */
-const OVERVIEW = [
-  {
-    view: "inbox", space: "inbox", label: "Inbox", icon: "inbox",
-    line: (v) => {
-      const c = v.counts ?? {};
-      if (c.failing) return { text: `${many(c.failing, "PR")} failing`, tone: "destructive" };
-      return { text: c.direct ? `${many(c.direct, "review")} for you` : "nothing for you" };
-    },
-  },
-  {
-    view: "mail", space: "mail", label: "Mail", icon: "mail",
-    line: (v) => (v.waiting ? null : { text: v.counts?.unread ? `${v.counts.unread} unread` : "nothing unread", tone: v.counts?.unread ? "warning" : null }),
-  },
-  { view: "meetings", space: "meetings", label: "Next", icon: "calendar", line: (v) => ({ text: v.banner?.title ? `${v.banner.title} · ${v.banner.when}` : "no meeting", tone: v.banner?.soon ? "warning" : null }) },
-  { view: "runbook", space: "runbook", label: "Runbooks", icon: "book", line: (v) => (v.books?.length ? { text: `${many(v.left ?? 0, "step")} left` } : null) },
-  { view: "todo", space: "to-do", label: "To-do", icon: "list-todo", line: (v) => ({ text: v.open ? `${v.open} open` : "all done" }) },
-  { view: "monitor", space: "monitor", label: "Prod", icon: "activity", line: (v) => (v.headline ? { text: v.headline, tone: v.bad ? "destructive" : null } : null) },
-  {
-    view: "routines", space: "routines", label: "Routines", icon: "clock",
-    line: (v) => {
-      const t = v.tiles ?? {};
-      if (t.look) return { text: `${many(t.look, "routine")} need${t.look === 1 ? "s" : ""} a look`, tone: "destructive" };
-      if (t.unread) return { text: `${many(t.unread, "new run")}` };
-      return { text: t.next ? `next ${t.next.name} ${t.next.text}` : "none scheduled" };
-    },
-    // The run that needs a look, else the routines.
-    open: (v) => (v.look?.length ? hub.go({ app: "routines", key: v.look[0].key }).catch(() => {}) : show("routines")),
-  },
-];
-
-const COLUMNS = [
-  // The agents pinned in the sidebar or here, whatever their stage; each card keeps its own stage's colour.
-  { stage: "pinned", label: "Pinned", tone: "info" },
-  { stage: "needs", label: "Needs you", tone: "blocked", pulse: true },
-  { stage: "working", label: "Working", tone: "working", spin: true },
-  { stage: "ready", label: "Ready to land", tone: "success" },
-  { stage: "done", label: "Done", tone: "done" },
-];
-
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const money = (usd) => (usd === null || usd === undefined ? "–" : usd >= 100 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);
-const hours = (h) => (h === null || h === undefined ? "–" : h < 1 ? `${Math.max(1, Math.round(h * 60))}m` : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)}h` : `${Math.round(h / 24)}d`);
-
-function greeting(now) {
-  const h = now.getHours();
-  return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+/** A PR as the hub's inbox actions read it. */
+function hubPr(pr) {
+  return { ...pr, failedChecks: pr.failed ?? pr.failedChecks ?? [], isDraft: pr.draft ?? pr.isDraft ?? false };
 }
 
 export default class Home {
@@ -93,38 +76,30 @@ export default class Home {
     this.status = "connecting";
     this.filter = null;
     this.sel = null;
-    // The card the person moved to with a key or clicked: only its permission takes a digit.
+    // The line the person moved to with a key or clicked: only its question takes a digit.
     this.chosen = null;
+    this.open = null;
+    this.hovered = null;
     this.focusMode = false;
     this.width = 1200;
     this.now = Date.now();
     this.busy = new Map();
     this.picks = new Map();
+    this.details = new Map();
     this.confirm = null;
-    this.showArchived = false;
     this.stages = new Map();
     this.toasts = new Toaster();
     this.flashes = new Flashes();
-    this.hover = new Hover();
     this.handle = cx.focus_handle();
-    // An empty board shows what is left of getting started, from the doctor's checks.
+    // An empty Home shows what is left of getting started, from the doctor's checks.
     this.started = new Started();
     this.reply = InputState.new({ placeholder: "Type your answer, ⏎ sends it to the agent" });
     this.reply.on("submit", (_e, cx) => this.sendReply(cx, "key"));
     this.replying = null;
-    this.apps = {};
-    this.pinned = null;
-    this.events = [];
-    this.loadEvents(cx);
-    const onState = hub.followPinnedSpaces(cx, (spaces, cx) => {
-      this.pinned = spaces;
-      cx.notify();
-    });
     this.sub = following(
       cx,
-      { views: ["agents", "home", "queue", "start", ...OVERVIEW.map((o) => o.view)] },
+      { views: ["agents", "home", "queue", "start"] },
       (m, cx) => {
-        if (OVERVIEW.some((o) => o.view === m.view)) this.apps[m.view] = m.value;
         if (m.view === "start") this.starts = (m.value?.runs ?? []).filter((r) => r.state === "running" || r.state === "failed");
         if (m.view === "agents") this.rows = m.value;
         if (m.view === "home") this.home = m.value;
@@ -133,7 +108,6 @@ export default class Home {
         cx.notify();
       },
       (state, cx) => {
-        onState(state, cx);
         this.status = state;
         // It stays until the hub answers: the retries between say "connecting" and would make the panel blink.
         if (state === "live") this.notInstalled = false;
@@ -147,94 +121,57 @@ export default class Home {
     this.sub?.stop();
   }
 
-  /** On the copy's clock (main.js): the times shown move on every 30 s, the recent events are read again every minute. */
+  /** On the copy's clock (main.js): the times shown move on every 30 s. */
   tick(cx, now) {
-    if (now - this.eventsAt >= 60_000) this.loadEvents(cx);
     if (now - this.now < 30_000) return;
     this.now = now;
     cx.notify();
   }
 
-  loadEvents(cx) {
-    this.eventsAt = Date.now();
-    cx.spawn(async (cx) => {
-      try {
-        this.events = await hub.events(undefined, Date.now() - 3 * 86_400_000);
-        cx.notify();
-      } catch {}
-    });
-  }
-
   // -------------------------------------------------------------------------------------------------------------------
-  // The model: cards per column
+  // The model: one card per line
 
+  /** Every line as a card: `{kind: agent | pr | review, key, line, agent, pr}`, in the order Home draws them. */
   cards() {
-    const agents = fleet(this.rows, this.home);
-    const settled = new Set(spaces().flatMap((s) => s.tabs.filter((t) => t.settled).map((t) => t.id)));
-    const branches = new Set(agents.filter((a) => a.branch).map((a) => `${a.repo ?? ""}/${a.branch}`));
-    const covered = (pr) => branches.has(`${pr.repo}/${pr.branch}`) || agents.some((a) => a.branch && a.branch === pr.branch);
-    const agentCard = (a) => ({ kind: "agent", key: `a:${a.address}`, stage: a.stage, project: a.repo ?? a.space_name, agent: a, archived: !a.remote && settled.has(a.tab) });
-    const prCard = (pr, stage) => ({ kind: "pr", key: `p:${pr.url}`, stage, project: pr.repo, pr, agent: agents.find((a) => a.branch && a.branch === pr.branch) ?? null });
-    const all = [
-      ...agents.map(agentCard),
-      ...(this.home?.fixing ?? []).filter((pr) => !agents.some((a) => a.branch === pr.branch && a.stage === "needs")).map((pr) => prCard(pr, "fix")),
-      ...(this.home?.ready ?? []).filter((pr) => !covered(pr)).map((pr) => prCard(pr, "land")),
+    const settled = new Set(spaces().flatMap((s) => (s.tabs ?? []).filter((t) => t.settled).map((t) => t.id)));
+    // A dismissed agent waits off Home until it asks something new; a done one whose tab is archived is folded away.
+    const agents = fleet(this.rows, this.home).filter((a) => a.stage !== "dismissed" && !(a.stage === "done" && !a.remote && settled.has(a.tab)));
+    const prs = prLines(prsOf(this.home));
+    const lines = agentLines(agents.map(rowOf), prs);
+    const onBranch = (l) => agents.find((a) => (a.pr?.url && a.pr.url === l.url) || (a.branch && a.branch === l.branch && (a.repo ?? "") === (l.repo ?? ""))) ?? null;
+    return [
+      ...lines.map((line) => ({ kind: "agent", key: `a:${line.row.agent.address}`, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) })),
+      ...prs.map((line) => ({ kind: "pr", key: `p:${line.key}`, line, pr: line.pr, agent: onBranch(line), ready: line.tone === TONE.ok })),
+      ...reviewLines(this.home?.asked ?? []).map((line) => ({ kind: "review", key: `r:${line.key}`, line, pr: line.pr, agent: null })),
     ];
-    for (const c of all) {
-      const before = this.stages.get(c.key);
-      if (before && before !== c.stage) this.flashLater(c.key, c.stage);
-      this.stages.set(c.key, c.stage);
-    }
-    return all;
   }
 
-  flashLater(key, stage) {
-    const k = tokens();
-    const color = { needs: k.blocked, working: k.working, ready: k.success, done: k.done }[stage];
-    this.pendingFlash = [...(this.pendingFlash ?? []), [key, color]];
-  }
-
+  /** The cards per column, and the agents that need me (the keys act on the first when no line is picked). */
   columns(all) {
-    const shown = all.filter((c) => !this.filter || c.project === this.filter);
-    const pins = pinsNow();
-    const isPinned = (c) => c.kind === "agent" && pins.includes(c.agent?.handle);
-    const by = (stage) => shown.filter((c) => !isPinned(c) && c.stage === stage && !(stage === "done" && c.archived && !this.showArchived));
-    const since = (c) => c.agent?.since ?? 0;
-    // Every agent per stage, pinned ones included: the counts and the next move read these.
-    const every = (stage) => shown.filter((c) => c.stage === stage && !(stage === "done" && c.archived && !this.showArchived));
-    const stages = {
-      needs: every("needs").sort((a, b) => (a.kind === b.kind ? since(a) - since(b) : a.kind === "agent" ? -1 : 1)),
-      working: every("working"),
-      ready: every("ready"),
-      done: every("done"),
-    };
+    const agents = all.filter((c) => c.kind === "agent");
     return {
-      all: stages,
-      pinned: shown.filter(isPinned).sort((a, b) => pins.indexOf(a.agent.handle) - pins.indexOf(b.agent.handle)),
-      needs: by("needs").sort((a, b) => (a.kind === b.kind ? since(a) - since(b) : a.kind === "agent" ? -1 : 1)),
-      working: by("working").sort((a, b) => (a.agent?.working ?? 0) - (b.agent?.working ?? 0)),
-      ready: by("ready"),
-      done: by("done").sort((a, b) => since(b) - since(a)),
-      // PRs no agent works on: to fix first, then to land.
-      prs: [...by("fix"), ...by("land")],
-      archived: shown.filter((c) => !isPinned(c) && c.stage === "done" && c.archived).length,
+      agents,
+      prs: all.filter((c) => c.kind === "pr"),
+      reviews: all.filter((c) => c.kind === "review"),
+      all: { needs: agents.filter((c) => c.agent?.status === "blocked") },
     };
   }
 
+  /** Every line top to bottom: the agents, then my PRs, then the reviews. */
   flat(cols) {
-    return [...COLUMNS.flatMap((c) => cols[c.stage]), ...cols.prs];
+    return [...cols.agents, ...cols.prs, ...cols.reviews];
   }
 
   // -------------------------------------------------------------------------------------------------------------------
   // Actions
 
   /**
-   * Sets a card's agent aside until it asks something new, Undo on its toast; `back` brings a dismissed one back. The
-   * person's own act: a click, a real key on the card they picked, or a menu's keyed command.
+   * Sets a line's agent aside until it asks something new, Undo on its toast; `back` brings a dismissed one back. The
+   * person's own act: a click, a real key on the line they picked, or a menu's keyed command.
    */
   dismiss(cx, card, back) {
     const a = card.agent;
-    // The wait its card showed goes with it: the hub refuses it once the agent waits on something else.
+    // The wait its line showed goes with it: the hub refuses it once the agent waits on something else.
     const send = (undo) => agentAct("dismiss", { terminal: a.handle, undo, ...(undo || !a.row?.wait ? {} : { wait: a.row.wait }) });
     cx.spawn(async (cx) => {
       this.busy.set(card.key, back ? "Bringing it back…" : "Dismissing…");
@@ -244,7 +181,7 @@ export default class Home {
         if (r?.error && changed(r.error)) this.toasts.push(cx, CHANGED, { kind: "info" });
         else if (r?.error) this.toasts.push(cx, r.error, { kind: "error" });
         else if (!back) {
-          const undo = (_e, cx) => cx.spawn(async (cx) => this.act(cx, card.key, "Bringing it back…", () => send(true), `${a.title} is back in Needs you`));
+          const undo = (_e, cx) => cx.spawn(async (cx) => this.act(cx, card.key, "Bringing it back…", () => send(true), `${a.title} is back`));
           this.toasts.push(cx, `Dismissed ${a.title}`, { kind: "success", description: "Back when it asks something new.", ms: 8000, action: { label: "Undo", onClick: undo } });
         }
       } catch (e) {
@@ -255,7 +192,7 @@ export default class Home {
     });
   }
 
-  /** Runs a hub action with its card busy; `pending` is said in place of the hub's note when the result comes later. */
+  /** Runs a hub action with its line busy; `pending` is said in place of the hub's note when the result comes later. */
   async act(cx, key, label, fn, pending = null) {
     this.busy.set(key, label);
     cx.notify();
@@ -277,11 +214,11 @@ export default class Home {
 
   /** Answers the question Home shows for `a`, naming it, picked by a click or a key (`how`). */
   answer(cx, a, choice, how = "click") {
-    // The question Home drew for it: a key answers what was on the board, not a newer one it had not drawn yet.
+    // The question Home drew for it: a key answers what was on the screen, not a newer one it had not drawn yet.
     const q = this.drawn?.get(a.address) ?? a.question;
     cx.spawn(async (cx) => {
       const r = await this.act(cx, `a:${a.address}`, "Answering…", () => agentAct("answer", answerPayload(a.handle, q, choice, `home:${how}`)));
-      // A question that moved on is drawn again from the newer view; another failure opens the agent beside the board.
+      // A question that moved on is drawn again from the newer view; another failure opens the agent beside Home.
       if (r?.error && !changed(r.error)) this.openBeside(cx, a);
       else if (!r?.error) this.flashes.start(cx, `a:${a.address}`, tokens().success);
       this.picks.delete(a.address);
@@ -297,19 +234,14 @@ export default class Home {
     this.answer(cx, a, { text }, how);
   }
 
-  /** Words for an agent that is not asking anything: queued, and sent now when it is free and nothing waits before it. */
-  tell(cx, a, text) {
-    cx.spawn(async (cx) => this.act(cx, `a:${a.address}`, "Sending…", () => hub.act("queue", "tell", [a.handle, text])));
-  }
-
   agentByAddress(address) {
     return fleet(this.rows, this.home).find((a) => a.address === address) ?? null;
   }
 
-  /** The agent beside the board; asked by a window command (`pick` false) it leaves the card picked as it was. */
+  /** The agent beside Home; asked by a window command (`pick` false) it leaves the line picked as it was. */
   openBeside(cx, a, pick = true) {
     if (!a) return;
-    // A layout with no column beside the board (Cockpit Chat) opens the agent's own chat instead.
+    // A layout with no column beside Home (Cockpit Chat) opens the agent's own chat instead.
     if (!findNode(layout(), "home-agent")) return goToAgent(a);
     run("agent.focus", { terminal: a.address });
     run("layout.show", { id: "home-agent" });
@@ -328,9 +260,9 @@ export default class Home {
   toggleFocus(cx, cols) {
     if (this.focusMode) return this.closeBeside(cx);
     const card = this.selected(cols);
-    const a = card?.agent ?? cols.all.needs.find((c) => c.agent)?.agent;
+    const a = card?.agent ?? cols.all.needs[0]?.agent;
     if (a) this.openBeside(cx, a);
-    else this.toasts.push(cx, "No agent to open beside the board", { kind: "info" });
+    else this.toasts.push(cx, "No agent to open beside Home", { kind: "info" });
   }
 
   merge(cx, pr) {
@@ -343,6 +275,25 @@ export default class Home {
     cx.notify();
   }
 
+  /**
+   * Hands a PR's trouble to the agent on its branch: failed checks with their log (the inbox's `fix_ci`), else the open
+   * review threads (`address_review`).
+   */
+  sendToAgent(cx, card) {
+    const pr = card.pr;
+    if (!pr?.url) return;
+    const failing = card.line?.tone === TONE.fail && /failed$/.test(card.line.word);
+    const call = failing ? { fn: "fix_ci", args: [hubPr(pr), pr.run ?? null, "here"] } : { fn: "address_review", args: [hubPr(pr)] };
+    cx.spawn(async (cx) => this.act(cx, card.key, "Sending…", () => hub.request("act", { app: "inbox", action: call.fn, args: call.args })));
+  }
+
+  /** Reruns the PR's failed GitHub Actions jobs, as the inbox's rerun does, armed by this click. */
+  rerun(cx, card) {
+    const runOf = card.pr?.run;
+    if (!runOf?.workflowId) return this.toasts.push(cx, "No failed run to rerun", { kind: "info" });
+    cx.spawn(async (cx) => this.act(cx, card.key, "Rerunning…", () => hub.request("act", { app: "inbox", action: "rerun", args: [hubPr(card.pr), runOf], armed: `rerun-${runOf.workflowId}` })));
+  }
+
   archive(cx, a) {
     if (refuseRemoteAgent(a)) return;
     run("tab.settle", { id: a.tab });
@@ -350,7 +301,7 @@ export default class Home {
   }
 
   archiveAll(cx, cards) {
-    const remote = cards.find(c => c.agent?.remote);
+    const remote = cards.find((c) => c.agent?.remote);
     if (remote && refuseRemoteAgent(remote.agent)) return;
     const tabs = [...new Set(cards.filter((c) => c.agent && !c.archived).map((c) => c.agent.tab))];
     for (const id of tabs) run("tab.settle", { id });
@@ -362,8 +313,27 @@ export default class Home {
   }
 
   /** New agent: the Start work dialog, where a prompt, a ticket or a PR gets its worktree, space and agent. */
-  newAgent() {
-    openStart();
+  newAgent(source = "") {
+    openStart(source);
+  }
+
+  /** Opens a line's details, closing the line that was open; a second click closes it. */
+  toggleOpen(cx, card) {
+    this.open = this.open === card.key ? null : card.key;
+    this.sel = this.chosen = card.key;
+    cx.notify();
+  }
+
+  /** The hovered line's action, or its key's. */
+  doAction(cx, card, id) {
+    const pr = card.pr;
+    if (id === "merge" && pr?.url) this.merge(cx, pr);
+    else if (id === "send") this.sendToAgent(cx, card);
+    else if (id === "rerun") this.rerun(cx, card);
+    else if ((id === "start" || id === "review") && pr?.url) this.newAgent(pr.url);
+    else if (id === "go" && card.agent) goToAgent(card.agent);
+    else if (id === "pr" && pr?.url) this.openUrl(cx, pr.url);
+    cx.notify();
   }
 
   menu(card) {
@@ -371,31 +341,31 @@ export default class Home {
     const pr = card.pr ?? a?.pr;
     const id = card.key;
     openMenu([
-      a && { label: "Go to agent", icon: "terminal", kbd: "⏎", command: `home:go:${id}` },
-      a && { label: "Open beside the board", icon: "panel-right", kbd: "f", command: `home:beside:${id}` },
+      a && { label: "Go to agent", icon: "terminal", kbd: "g", command: `home:go:${id}` },
+      a && { label: "Open beside Home", icon: "panel-right", kbd: "f", command: `home:beside:${id}` },
       a && { label: "Recap", icon: "sparkles", kbd: "r", command: `home:recap:${id}` },
       a && { label: "Queue a prompt", icon: "list-ordered", kbd: "q", command: `home:queue:${id}` },
       a && "separator",
-      a && a.status === "blocked" && { label: "Snooze for an hour", icon: "moon", kbd: "s", command: `home:snooze:${id}` },
+      a && a.status === "blocked" && { label: "Snooze for an hour", icon: "moon", command: `home:snooze:${id}` },
       a && dismissable(a.row) && { label: "Dismiss until it asks again", icon: "x", kbd: "x", command: `home:dismiss:${id}` },
-      a && a.dismissed && !a.remote && { label: "Bring back to Needs you", icon: "undo", kbd: "x", command: `home:restore:${id}` },
+      a && a.dismissed && !a.remote && { label: "Bring back", icon: "undo", kbd: "x", command: `home:restore:${id}` },
       a && { label: pinsNow().includes(a.handle) ? "Unpin" : "Pin to the top", icon: pinsNow().includes(a.handle) ? "pin-off" : "pin", kbd: "p", command: `home:pin:${id}` },
       a && { label: "Mark as seen", icon: "eye", command: `home:seen:${id}` },
       a && { label: "Fork to a new tab", icon: "git-fork", command: `home:fork:${id}` },
-      pr?.url && { label: "Open the PR", icon: "git-pull-request", kbd: "o", command: `home:pr:${id}` },
-      card.stage === "ready" && pr?.url && { label: "Merge…", icon: "git-merge", kbd: "m", command: `home:merge:${id}` },
+      pr?.url && { label: "Open on GitHub", icon: "git-pull-request", kbd: "o", command: `home:pr:${id}` },
+      card.ready && pr?.url && { label: "Merge…", icon: "git-merge", kbd: "m", command: `home:merge:${id}` },
       a && card.stage === "done" && "separator",
       a && card.stage === "done" && { label: "Archive", icon: "archive", kbd: "a", command: `home:archive:${id}` },
     ]);
   }
 
   /**
-   * A card's menu item. Without the key its menu opened with (`person` false), a window command only brings the agent
-   * or its PR into view: it picks no card and acts on nothing.
+   * A line's menu item. Without the key its menu opened with (`person` false), a window command only brings the agent
+   * or its PR into view: it picks no line and acts on nothing.
    */
   menuAction(action, key, cx, person = false) {
     if (action === "unasked") return this.confirmedUnasked(key, cx);
-    const card = this.flat(this.columns(this.cards())).find((c) => c.key === key) ?? this.cards().find((c) => c.key === key);
+    const card = this.cards().find((c) => c.key === key);
     if (!card) return;
     if (!person) {
       if (action === "beside") this.openBeside(cx, card.agent, false);
@@ -427,8 +397,7 @@ export default class Home {
     else if (action === "queue" && a) {
       setShared("cockpit.queue.for", a.address);
       run("cockpit.queue", {});
-    }
-    else if (action === "pr" && pr?.url) this.openUrl(cx, pr.url);
+    } else if (action === "pr" && pr?.url) this.openUrl(cx, pr.url);
     else if (action === "merge" && pr?.url) this.merge(cx, pr);
     else if (action === "archive" && a) this.archive(cx, a);
     cx.notify();
@@ -437,42 +406,31 @@ export default class Home {
   command(c, cx, key = null) {
     if (c === "show:home" || c === "focus") this.handle.focus();
     else if (c === "escape" && this.focusMode) this.closeBeside(cx);
-    // Brought back into view, the board takes no number for a card picked on an earlier visit.
+    // Brought back into view, Home takes no number for a line picked on an earlier visit.
     if (c === "show:home") this.chosen = null;
     const [scope, action, ...rest] = c.split(":");
     if (scope === "home") this.menuAction(action, rest.join(":"), cx, take(c, key));
     cx.notify();
   }
 
-  /** The board's own pick when the selected card went: its first card, which is not the person's pick, even of a card they picked before. */
+  /** Home's own pick when the selected line went: its first line, which is not the person's pick. */
   keepSel(cols) {
-    if (this.sel && this.flat(cols).some((c) => c.key === this.sel)) return;
-    this.sel = this.flat(cols)[0]?.key ?? null;
+    const flat = this.flat(cols);
+    if (this.sel && flat.some((c) => c.key === this.sel)) return;
+    this.sel = flat[0]?.key ?? null;
     this.chosen = null;
   }
 
   selected(cols) {
-    const flat = this.flat(cols);
-    return flat.find((c) => c.key === this.sel) ?? null;
+    return this.flat(cols).find((c) => c.key === this.sel) ?? null;
   }
 
-  move(cols, dy, dx) {
-    const lists = COLUMNS.map((c) => cols[c.stage]);
-    let ci = lists.findIndex((l) => l.some((c) => c.key === this.sel));
-    if (ci < 0) {
-      const first = lists.find((l) => l.length);
-      this.sel = first?.[0]?.key ?? null;
-      return;
-    }
-    let ri = lists[ci].findIndex((c) => c.key === this.sel);
-    if (dx) {
-      let next = ci + dx;
-      while (next >= 0 && next < lists.length && !lists[next].length) next += dx;
-      if (next < 0 || next >= lists.length) return;
-      ci = next;
-      ri = Math.min(ri, lists[ci].length - 1);
-    } else ri = Math.max(0, Math.min(lists[ci].length - 1, ri + dy));
-    this.sel = lists[ci][ri]?.key ?? this.sel;
+  /** Moves the pick `dy` lines down the list (agents, then PRs, then reviews). */
+  move(cols, dy) {
+    const flat = this.flat(cols);
+    if (!flat.length) return;
+    const at = flat.findIndex((c) => c.key === this.sel);
+    this.sel = at < 0 ? flat[0].key : flat[Math.max(0, Math.min(flat.length - 1, at + dy))].key;
   }
 
   key(e, cx) {
@@ -499,34 +457,35 @@ export default class Home {
     // Home hidden behind another screen keeps its copy, and may keep the keyboard: its keys answer nothing then.
     if (!inFront("home")) return false;
     const cols = this.columns(this.cards());
-    // Nothing picked yet: the keys act on the NEXT MOVE agent, as its hints say, except a number, which waits for a pick.
-    const card = this.selected(cols) ?? cols.all.needs.find((c) => c.agent) ?? null;
+    // Nothing picked yet: the keys act on the first agent that needs me, except a number, which waits for a pick.
+    const card = this.selected(cols) ?? cols.all.needs[0] ?? null;
     const a = card?.agent;
-    if (k === "j" || k === "down") this.chosen = (this.move(cols, 1, 0), this.sel);
-    else if (k === "k" || k === "up") this.chosen = (this.move(cols, -1, 0), this.sel);
-    else if (k === "l" || k === "right") this.chosen = (this.move(cols, 0, 1), this.sel);
-    else if (k === "h" || k === "left") this.chosen = (this.move(cols, 0, -1), this.sel);
+    const act = card ? hoverAction(card.line ?? {}, card.kind, card.kind === "pr" ? Boolean(card.agent) : true) : null;
+    if (k === "j" || k === "down") this.chosen = (this.move(cols, 1), this.sel);
+    else if (k === "k" || k === "up") this.chosen = (this.move(cols, -1), this.sel);
     else if (k === "f") this.toggleFocus(cx, cols);
+    else if (k === "escape" && this.open) this.open = null;
     else if (k === "escape" && this.focusMode) this.closeBeside(cx);
-    else if (k === "escape" && this.filter) this.filter = null;
-    else if (k === "enter" && card) this.run("go", card, cx);
+    else if (k === "enter" && card) this.toggleOpen(cx, card);
     // A digit held down answers nothing: its repeats are not picks.
     else if (/^[1-9]$/.test(k) && e?.is_held) return true;
-    // A number answers only the card the person moved to or clicked, never the one the board opened on or NEXT MOVE.
-    else if (/^[1-9]$/.test(k) && a?.question && (!card || this.chosen !== card.key)) this.toasts.push(cx, "Pick its card first (j/k), then its number", { kind: "info" });
+    // A number answers only the line the person moved to or clicked, never the one Home opened on.
+    else if (/^[1-9]$/.test(k) && a?.question && (!card || this.chosen !== card.key)) this.toasts.push(cx, "Pick its line first (j/k), then its number", { kind: "info" });
     else if (/^[1-9]$/.test(k) && (a?.question?.choices?.length ?? 0) >= Number(k)) this.pick(cx, a, Number(k) - 1, "key");
     else if (k === "t" && a?.question && !a.question.permission && !a.waits) this.startReply(cx, a);
-    else if (k === "m" && card?.stage === "ready") this.run("merge", card, cx);
-    else if (k === "a" && card?.stage === "done") this.run("archive", card, cx);
+    else if (k === "m" && card?.ready) this.run("merge", card, cx);
+    else if (k === "s" && card?.kind === "pr" && card.agent && card.line?.tone === TONE.fail) this.sendToAgent(cx, card);
+    else if (k === "s" && act && (act.id === "start" || act.id === "review")) this.doAction(cx, card, act.id);
+    else if (k === "o" && card?.pr?.url) this.run("pr", card, cx);
+    else if (k === "g" && a) goToAgent(a);
+    else if (k === "a" && a && card.stage === "done") this.run("archive", card, cx);
     else if (k === "p" && a) this.run("pin", card, cx);
-    else if (k === "o" && card) this.run("pr", card, cx);
     else if (k === "r" && a) this.run("recap", card, cx);
-    else if (k === "s" && a) this.run("snooze", card, cx);
     else if (k === "q" && a) this.run("queue", card, cx);
-    // x sets a waiting agent aside, and brings a dismissed one back: only on the card the person moved to or clicked,
+    // x sets a waiting agent aside, and brings a dismissed one back: only on the line the person moved to or clicked,
     // by a key they pressed themselves.
     else if (k === "x" && a && (dismissable(a.row) || a.dismissed) && (e?.injected || e?.is_held)) return true;
-    else if (k === "x" && a && (dismissable(a.row) || a.dismissed) && this.chosen !== card.key) this.toasts.push(cx, "Pick its card first (j/k), then x", { kind: "info" });
+    else if (k === "x" && a && (dismissable(a.row) || a.dismissed) && this.chosen !== card.key) this.toasts.push(cx, "Pick its line first (j/k), then x", { kind: "info" });
     else if (k === "x" && a && (dismissable(a.row) || a.dismissed)) this.run(a.dismissed ? "restore" : "dismiss", card, cx);
     else if (k === "x" && a?.row?.stoppable) this.armStop(cx, card);
     else if (k === "n") this.newAgent();
@@ -579,32 +538,53 @@ export default class Home {
 
   startReply(cx, a) {
     this.replying = a.address;
-    this.sel = `a:${a.address}`;
+    this.sel = this.open = `a:${a.address}`;
     this.reply.focus();
     cx.notify();
+  }
+
+  /** A hub fetch for an opened line, kept a minute (half a minute after an error). */
+  detail(kind, args, key, cx) {
+    this.details ??= new Map();
+    const id = `${kind} ${key}`;
+    const known = this.details.get(id);
+    if (known && (known.loading || Date.now() - known.at < (known.error ? 30_000 : FRESH_MS))) return known;
+    const entry = { loading: true, at: Date.now() };
+    this.details.set(id, entry);
+    cx.spawn(async (cx) => {
+      try {
+        const value = await hub.fetchDetails(kind, args);
+        this.details.set(id, { at: Date.now(), value, error: value?.error ?? null });
+      } catch (e) {
+        this.details.set(id, { at: Date.now(), error: String(e?.message ?? e) });
+      }
+      cx.notify();
+    });
+    return entry;
   }
 
   // -------------------------------------------------------------------------------------------------------------------
   // Drawing
 
+  /** A tone's color in the theme. */
+  color(tone, k = tokens()) {
+    return { need: k.blocked, fail: k.destructive, run: k.working, wait: k.mutedFg, ok: k.success, draft: k.mutedFg, done: k.done }[tone] ?? k.mutedFg;
+  }
+
   render(cx) {
     const k = tokens();
-    if (this.pendingFlash?.length) {
-      const pending = this.pendingFlash;
-      this.pendingFlash = [];
-      cx.timer.after(1, (cx) => pending.forEach(([key, color]) => this.flashes.start(cx, key, color)));
-    }
     if (this.notInstalled) return this.installPanel(k);
     const all = this.cards();
     const cols = this.columns(all);
     this.keepSel(cols);
+    if (this.open && !all.some((c) => c.key === this.open)) this.open = null;
     const beside = findNode(layout(), "home-agent");
     this.focusMode = Boolean(beside && !beside.hidden);
-    const wide = this.width >= 1240;
     const narrow = this.width < 720;
-    const loading = this.status !== "live" && !this.home;
-    // The doctor is asked only once the board shows empty.
-    if (!loading && COLUMNS.every((c) => !cols[c.stage].length)) this.started.want(cx);
+    const loading = this.status !== "live" && !this.home && !this.rows;
+    // The doctor is asked only once Home shows empty.
+    if (!loading && !all.length) this.started.want(cx);
+    const date = new Date(this.now).toDateString().replace(/^(\w+) (\w+) 0?(\d+) \d+$/, "$1 $3 $2");
 
     return div()
       .id("home-root")
@@ -632,17 +612,30 @@ export default class Home {
           .child(
             v_flex()
               .w_full()
-              .pl(narrow ? 16 : 28)
-              .pr((narrow ? 16 : 28) + ((this.queue?.count ?? 0) > 0 ? 44 : 0))
-              .pt(22)
+              .max_w(1240)
+              .mx_auto()
+              .pl(narrow ? 16 : 36)
+              .pr((narrow ? 16 : 36) + ((this.queue?.count ?? 0) > 0 ? 44 : 0))
+              .pt(24)
               .pb(28)
-              .gap(18)
-              .child(this.header(all, cols, narrow))
+              .gap(24)
+              .child(
+                h_flex()
+                  .w_full()
+                  .items_center()
+                  .gap(12)
+                  .child(div().flex_1().text_size(TEXT.sm).text_color(k.mutedFg).child(date))
+                  .child(Button("home-new", { label: narrow ? null : "New agent", icon: "plus", variant: "outline", size: narrow ? "icon-sm" : "sm", kbd: narrow ? null : "n", tooltip: "Start work: a prompt, a ticket or a PR in a worktree of its own  n", onClick: () => this.newAgent() })),
+              )
               .when(this.status.startsWith("error"), (e) => e.child(HubDown("home-hub-down", this, this.status.replace(/^error: /, ""), k, { maxW: 100_000 })))
               .when(Boolean(this.starts?.length), (e) => e.child(this.startsBanner()))
               .when(Boolean(this.home?.lost?.length), (e) => e.child(this.lostBanner(narrow)))
-              .child(loading ? this.skeleton() : this.kpis(cols, narrow))
-              .child(this.dashboard(cols, wide, narrow)),
+              .when(!loading && !all.length, (e) => {
+                const started = this.started.el({ compact: false });
+                return started ? e.child(started) : e;
+              })
+              .child(loading ? this.skeleton() : this.columnsEl(cols, this.width < STACK_BELOW, k, cx))
+              .when(!loading && all.length > 0 && !narrow, (e) => e.child(this.hints(k))),
           ),
       )
       .when(Boolean(this.confirm), (e) =>
@@ -665,6 +658,186 @@ export default class Home {
         ),
       )
       .child(this.toasts.render() ?? div());
+  }
+
+  /** The two columns: agents on the left, my PRs and the reviews on the right; stacked under STACK_BELOW. */
+  columnsEl(cols, stacked, k, cx) {
+    const agents = this.section("agents", "Agents", agentCounts(cols.agents.map((c) => c.line)), cols.agents, "No agents running", k, cx);
+    const prs = this.section("prs", "My pull requests", prCounts(cols.prs.map((c) => c.line)), cols.prs, "No open pull requests", k, cx);
+    const right = v_flex().flex_1().min_w(0).gap(28).child(prs).when(cols.reviews.length > 0, (e) => e.child(this.section("reviews", "Reviews for you", [{ tone: TONE.need, glyph: "?", n: cols.reviews.length }], cols.reviews, "", k, cx)));
+    return (stacked ? v_flex().gap(28) : h_flex().items_start().gap(48)).w_full().child(v_flex().flex_1().min_w(0).child(agents)).child(right);
+  }
+
+  /** A section: its header with the colored counts, then its lines. */
+  section(id, title, counts, cards, empty, k, cx) {
+    return v_flex()
+      .id(`home-${id}`)
+      .w_full()
+      .child(
+        h_flex()
+          .w_full()
+          .gap(14)
+          .items_center()
+          .px(10)
+          .pb(8)
+          .mb(2)
+          .border_b_1()
+          .border_color(k.border)
+          .child(div().flex_1().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(title.toUpperCase()))
+          .children(counts.map((c) => h_flex().id(`home-${id}-count-${c.tone}`).gap(4).items_center().tooltip(this.countWord(id, c)).child(Mono(c.glyph, { size: TEXT.sm, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.sm, color: this.color(c.tone, k) })))),
+      )
+      .when(!cards.length && Boolean(empty), (e) => e.child(div().px(10).py(10).text_size(TEXT.sm).text_color(k.mutedFg).child(empty)))
+      .children(cards.map((c) => this.lineEl(c, k, cx)));
+  }
+
+  /** A count's tooltip, in words. */
+  countWord(id, c) {
+    const words = id === "agents" ? { need: "need you", fail: "stopped on an error", run: "working", done: "done" } : id === "reviews" ? { need: "asked of you" } : { fail: "to fix", run: "CI running", wait: "waiting", ok: "ready to merge", draft: "drafts" };
+    return `${c.n} ${words[c.tone] ?? ""}`;
+  }
+
+  /** One line: glyph, title, repo or ref, the hovered line's action, its status word; its details under it when open. */
+  lineEl(card, k, cx) {
+    const l = card.line;
+    const key = card.key;
+    const picked = this.sel === key && this.chosen === key;
+    const open = this.open === key;
+    const hovered = this.hovered === key;
+    const busy = this.busy.get(key);
+    const act = hoverAction(l, card.kind, card.kind === "pr" ? Boolean(card.agent) : true);
+    const word = card.kind === "agent" ? l.word : l.word;
+    const wordColor = card.kind === "agent" ? this.color(l.wordTone, k) : card.kind === "review" ? k.mutedFg : this.color(l.tone, k);
+    const flash = this.flashes.of?.(key);
+    const row = h_flex()
+      .id(`home-line-${idOf(key)}`)
+      .w_full()
+      .h(36)
+      .px(10)
+      .gap(12)
+      .items_center()
+      .rounded(RADIUS.md)
+      .border_1()
+      .border_color(picked ? alpha(k.foreground, 0.25) : alpha(k.foreground, 0))
+      .bg(flash ? alpha(flash, 0.16) : open || hovered ? k.selected : alpha(k.foreground, 0))
+      .cursor_pointer()
+      .on_hover((h, cx) => {
+        if (h && this.hovered !== key) this.hovered = key;
+        else if (!h && this.hovered === key) this.hovered = null;
+        else return;
+        cx.notify();
+      })
+      .on_click((_e, cx) => this.toggleOpen(cx, card))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.sel = this.chosen = key;
+        this.menu(card);
+      })
+      .child(div().w(14).flex_none().child(Mono(l.glyph, { size: TEXT.base, color: this.color(l.tone, k) })))
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.base).text_color(k.foreground).child(l.title))
+      .child(card.kind === "agent" ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(l.repo) : Mono(l.ref, { size: TEXT.sm }))
+      .when(hovered && Boolean(act) && !busy, (e) =>
+        e.child(
+          div()
+            .flex_none()
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .child(Button(`home-act-${idOf(key)}`, { label: act.label, variant: "outline", size: "sm", onClick: (_e, cx) => this.doAction(cx, card, act.id) })),
+        ),
+      )
+      .child(
+        h_flex()
+          .w(card.kind === "agent" ? 170 : 130)
+          .flex_none()
+          .justify_end()
+          .gap(6)
+          .items_center()
+          .when(Boolean(busy), (e) => e.child(Spinner({ size: 11, color: k.mutedFg })))
+          .child(div().truncate().text_size(TEXT.sm).text_color(busy ? k.mutedFg : wordColor).child(busy ?? word)),
+      );
+    if (!open) return row;
+    return v_flex().w_full().child(row).child(this.detailsEl(card, k, cx));
+  }
+
+  /** The details under an opened line. */
+  detailsEl(card, k, cx) {
+    const box = v_flex().ml(36).mr(10).mt(2).mb(10).p(12).gap(10).rounded(RADIUS.lg).bg(k.muted);
+    if (card.kind === "agent") return box.children(this.agentDetails(card, k));
+    return box.children(this.prDetails(card, k, cx));
+  }
+
+  agentDetails(card, k) {
+    const a = card.agent;
+    const q = a.question;
+    const out = [];
+    const facts = [a.repo ?? a.space_name, a.branch, a.since ? `${a.status === "blocked" ? "waiting" : "since"} ${dur(this.now - a.since)}` : null].filter(Boolean).join(" · ");
+    if (q?.text) out.push(div().text_size(TEXT.base).text_color(k.foreground).child(q.text));
+    else if (a.waits) out.push(div().text_size(TEXT.base).text_color(k.foreground).child(a.waits.text));
+    else if (a.error) out.push(div().text_size(TEXT.base).text_color(k.destructive).child(a.error));
+    else if (a.row?.said) out.push(div().text_size(TEXT.sm).text_color(k.foreground).child(String(a.row.said).split("\n").find((l) => l.trim()) ?? ""));
+    out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child(facts));
+    if (q?.permission) out.push(q.view ? PlanRow(`home-${a.address}`, q, () => openPlan(a, q.view)) : AllowsBlock(`home-${a.address}`, q.preview, { cut: q.cut === true, note: q.terminal_only, markdown: q.markdown === true }));
+    if (this.replying === a.address) out.push(h_flex().gap(8).child(TextField(this.reply, { leading: Icon("message", { size: 14, color: k.mutedFg }) })).child(Button("reply-send", { label: "Send", icon: "send", size: "sm", onClick: (_e, cx) => this.sendReply(cx) })));
+    else if (q?.choices?.length && !q.terminal_only) out.push(this.choiceRow(a, "home", 0));
+    out.push(
+      h_flex()
+        .gap(6)
+        .flex_wrap()
+        .when(Boolean(q) && !q?.permission && !a.waits && this.replying !== a.address, (e) => e.child(Button(`home-reply-${a.address}`, { label: "Reply", icon: "message", variant: "outline", size: "sm", kbd: "t", onClick: (_e, cx) => this.startReply(cx, a) })))
+        .child(Button(`home-go-${a.address}`, { label: "Go to agent", icon: "terminal", variant: "outline", size: "sm", kbd: "g", onClick: () => goToAgent(a) }))
+        .when(Boolean(a.pr?.url), (e) => e.child(Button(`home-pr-${a.address}`, { label: "Open PR", icon: "git-pull-request", variant: "outline", size: "sm", onClick: (_e, cx) => this.openUrl(cx, a.pr.url) }))),
+    );
+    return out;
+  }
+
+  prDetails(card, k, cx) {
+    const pr = card.pr;
+    const args = { url: pr.url, repo: pr.repo, number: pr.number, branch: pr.branch, run: null };
+    const got = this.detail("pr_merge", args, card.key, cx);
+    const d = got.value && !got.value.error ? got.value : null;
+    const threads = this.detail("review_threads", args, card.key, cx).value?.threads ?? [];
+    const failing = card.line.tone === TONE.fail && /failed$/.test(card.line.word);
+    const out = [];
+    if (failing) {
+      const tests = this.detail("failed_tests", args, card.key, cx).value;
+      const log = this.detail("ci_log", args, card.key, cx).value;
+      const names = (pr.failed ?? []).join(", ");
+      const line = (log?.lines ?? []).map((l) => String(l).replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean).at(-1) ?? (tests?.tests ?? []).map((x) => (typeof x === "string" ? x : x.name ?? x.title ?? "")).find(Boolean) ?? "";
+      out.push(div().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.destructive).truncate().child([names, line].filter(Boolean).join(" · ") || "checks failed"));
+    } else if (d?.ready?.text) out.push(div().text_size(TEXT.sm).text_color(this.color({ good: TONE.ok, bad: TONE.fail, warn: TONE.run }[d.ready.tone] ?? TONE.wait, k)).child(d.ready.text));
+    const reviewers = (d?.card?.reviewers ?? []).map((r) => `${r.login} ${{ APPROVED: "approved", CHANGES_REQUESTED: "asked for changes", COMMENTED: "commented", PENDING: "has not reviewed" }[r.state] ?? String(r.state).toLowerCase()}`);
+    const facts = [card.kind === "review" ? card.line.word : null, ...reviewers, threads.length ? plural(threads.length, "open thread") : null, d?.card ? `+${d.card.additions} −${d.card.deletions}` : null].filter(Boolean).join(" · ");
+    if (facts) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child(facts));
+    else if (got.loading) out.push(Skeleton({ w: 220 }));
+    else if (got.error) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child(`GitHub: ${got.error}`));
+    for (const th of threads.slice(0, 3))
+      out.push(
+        v_flex()
+          .gap(2)
+          .child(Mono(`${th.path}${th.line ? `:${th.line}` : ""} · ${th.author ?? ""}`))
+          .child(div().truncate().text_size(TEXT.sm).text_color(k.foreground).child(String(th.body ?? "").split("\n").find((l) => l.trim()) ?? "")),
+      );
+    const id = idOf(card.key);
+    const canSend = card.kind === "pr" && card.agent && (failing || threads.length > 0 || card.line.word === "changes asked");
+    out.push(
+      h_flex()
+        .gap(6)
+        .flex_wrap()
+        .when(Boolean(canSend), (e) => e.child(Button(`home-send-${id}`, { label: "Send to agent", icon: "send", variant: "outline", size: "sm", kbd: "s", onClick: (_e, cx) => this.sendToAgent(cx, card) })))
+        .when(card.kind === "pr" && !card.agent && card.line.tone !== TONE.draft, (e) => e.child(Button(`home-start-${id}`, { label: "Start agent", icon: "plus", variant: "outline", size: "sm", kbd: "s", onClick: () => this.newAgent(pr.url) })))
+        .when(card.kind === "review", (e) => e.child(Button(`home-review-${id}`, { label: "Review with an agent", icon: "eye", variant: "outline", size: "sm", kbd: "s", onClick: () => this.newAgent(pr.url) })))
+        .when(failing && Boolean(pr.run?.workflowId), (e) => e.child(Button(`home-rerun-${id}`, { label: "Rerun failed", icon: "refresh-cw", variant: "outline", size: "sm", onClick: (_e, cx) => this.rerun(cx, card) })))
+        .when(Boolean(card.ready), (e) => e.child(ToneButton(`home-merge-${id}`, { label: "Merge…", tone: k.success, kbd: "m", onClick: (_e, cx) => this.merge(cx, pr) })))
+        .child(Button(`home-gh-${id}`, { label: "Open on GitHub", icon: "external-link", variant: "outline", size: "sm", kbd: "o", onClick: (_e, cx) => this.openUrl(cx, pr.url) })),
+    );
+    return out;
+  }
+
+  /** The keys, under the columns. */
+  hints(k) {
+    return h_flex()
+      .px(10)
+      .gap(18)
+      .flex_wrap()
+      .children(HINTS.map(([key, what]) => h_flex().gap(6).items_center().child(Mono(key, { size: TEXT.sm, color: k.foreground })).child(div().text_size(TEXT.sm).text_color(k.mutedFg).child(what))));
   }
 
   /** No cockpit in this Herdr home (the layout copied on its own): ui.js's panel, with this view's toasts. */
@@ -700,203 +873,8 @@ export default class Home {
       );
   }
 
-  header(all, cols, narrow) {
-    const k = tokens();
-    const now = new Date(this.now);
-    const needs = cols.all.needs.length;
-    const parts = [
-      needs ? `${plural(needs, "agent")} ${needs === 1 ? "needs" : "need"} you` : "no agent needs you",
-      `${cols.all.working.length} working`,
-      cols.all.ready.length ? `${cols.all.ready.length} ready to land` : null,
-    ].filter(Boolean);
-    const date = now.toDateString().replace(/^(\w+) (\w+) 0?(\d+) \d+$/, "$1 $3 $2");
-    return h_flex()
-      .w_full()
-      .gap(12)
-      .items_end()
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(4)
-          .child(h_flex().gap(8).items_center().text_size(TEXT.sm).text_color(k.mutedFg).child(Icon("sun", { size: 14 })).child(date))
-          .child(div().text_size(narrow ? 20 : 24).font_semibold().text_color(k.foreground).child(greeting(now)))
-          .child(div().truncate().text_size(TEXT.base).text_color(k.mutedFg).child(parts.join(" · "))),
-      )
-      .child(
-        h_flex()
-          .gap(8)
-          .flex_none()
-          .child(Button("home-new", { label: narrow ? null : "New agent", icon: "plus", variant: "outline", size: narrow ? "icon-sm" : "sm", kbd: narrow ? null : "n", tooltip: "Start work: a prompt, a ticket or a PR in a worktree of its own  n", onClick: () => this.newAgent() }))
-          .child(
-            Button("home-focus", {
-              label: narrow ? null : this.focusMode ? "Close beside" : "Focus",
-              icon: this.focusMode ? "x" : "scan-eye",
-              variant: this.focusMode ? "default" : "outline",
-              size: narrow ? "icon-sm" : "sm",
-              kbd: narrow ? null : "f",
-              tooltip: "The selected agent's terminal beside the board, the rest faded  f",
-              onClick: (_e, cx) => this.toggleFocus(cx, cols),
-            }),
-          ),
-      );
-  }
-
-  /** The numbers across the top, as a SaaS dashboard opens: agents, reviews, PRs, what shipped, spend. */
-  kpis(cols, narrow) {
-    const k = tokens();
-    const inbox = this.apps.inbox?.counts ?? {};
-    const prs = this.apps.inbox?.prs ?? [];
-    const week = this.home?.week?.by_day ?? [];
-    const shipped = week.reduce((n, d) => n + (d.count ?? 0), 0);
-    const landed = (this.home?.landed?.days ?? []).map((d) => d.count ?? 0);
-    // Null until the transcripts are counted, or when they hold no tokens: no tile rather than a made-up $0.
-    const spend = spendTile(this.home?.spend);
-    const needs = cols.all.needs.filter((c) => c.agent).length;
-    const fix = (this.home?.fixing ?? []).length;
-    const ready = (this.home?.ready ?? []).length;
-    const tile = (id, o) => StatTile(id, o).min_w(narrow ? 140 : 160);
-    return h_flex()
-      .id("home-kpis")
-      .w_full()
-      .gap(12)
-      .flex_wrap()
-      .child(tile("kpi-agents", { label: "Agents", icon: "bot", value: needs ? `${needs} need you` : String(cols.all.working.length + cols.all.needs.length + cols.all.done.length), hint: `${cols.all.working.length} working · ${cols.all.done.length} done`, onClick: () => needs && goToAgent(cols.all.needs.find((c) => c.agent).agent) }))
-      .child(tile("kpi-reviews", { label: "Reviews for you", icon: "eye", value: String(inbox.direct ?? 0), hint: `${Math.max(0, (inbox.reviews ?? 0) - (inbox.direct ?? 0))} for your team`, onClick: () => show("inbox") }))
-      .child(tile("kpi-prs", { label: "Your PRs", icon: "git-pull-request", value: String(prs.length), hint: [ready && `${ready} ready`, fix && `${fix} to fix`].filter(Boolean).join(" · ") || "nothing to do", onClick: () => show("inbox") }))
-      .child(tile("kpi-shipped", { label: "Merged this week", icon: "git-merge", value: String(shipped), hint: `${landed.at(-1) ?? 0} today` }))
-      .when(Boolean(spend), (e) => e.child(tile("kpi-spend", { label: "Agent spend", icon: "dollar", value: spend.value, hint: spend.hint, onClick: () => openUsage() })));
-  }
-
-  /** Agents and PRs on the left, what comes next and what happened on the right. */
-  dashboard(cols, wide, narrow) {
-    const left = v_flex()
-      .flex_1()
-      .min_w(0)
-      .gap(18)
-      .when(Boolean(this.nextMove(cols, narrow)), (e) => e.child(this.nextMove(cols, narrow)))
-      .when(COLUMNS.every((c) => !cols[c.stage].length), (e) => {
-        const started = this.started.el({ compact: false });
-        return started ? e.child(started) : e;
-      })
-      .child(this.board(cols, wide, narrow))
-      .when(cols.prs.length > 0, (e) => e.child(this.prList(cols.prs, narrow)));
-    const right = v_flex().w(320).flex_none().gap(16).child(this.upNext()).child(this.appsCard()).child(this.activity());
-    // Two columns from a laptop's width; under it the side cards follow the board.
-    const two = !narrow && this.width >= 900;
-    return (two ? h_flex() : v_flex()).w_full().items_start().gap(20).child(left).child(right.when(!two, (e) => e.w_full()));
-  }
-
-  /** PRs no agent works on, to fix then to land. */
-  prList(prs, narrow) {
-    const k = tokens();
-    return v_flex()
-      .gap(10)
-      .child(StageHeading("head-prs", "Your PRs", { color: k.info, count: prs.length }))
-      .child(div().w_full().flex().flex_row().flex_wrap().gap(14).children(prs.map((c) => div().w(narrow ? "100%" : 440).flex_none().child(this.card(c, { stage: c.stage, tone: c.stage === "fix" ? "destructive" : "success" })))));
-  }
-
-  /** A side card: a title, rows, and an empty line when there are none. */
-  side(id, title, icon, rows, empty, onOpen) {
-    const k = tokens();
-    return Card({
-      id,
-      padding: 14,
-      gap: 8,
-      title,
-      action: onOpen ? Button(`${id}-open`, { icon: "external", variant: "ghost", size: "icon-sm", tooltip: `Open ${title}`, onClick: () => onOpen() }) : undefined,
-      children: rows.length ? rows : [div().text_size(TEXT.sm).text_color(k.dim).child(empty)],
-    });
-  }
-
-  upNext() {
-    const k = tokens();
-    const m = this.apps.meetings;
-    const now = Date.now();
-    const next = (m?.meetings ?? []).filter((x) => (x.end ?? 0) > now).slice(0, 3);
-    return this.side(
-      "home-next-meetings",
-      "Up next",
-      "calendar",
-      next.map((x) =>
-        h_flex()
-          .id(`mt-${x.id}`)
-          .gap(10)
-          .items_center()
-          .child(v_flex().w(52).flex_none().child(Mono(x.time ?? new Date(x.start).toTimeString().slice(0, 5), { color: k.foreground })).child(div().text_size(TEXT.xs).text_color(k.dim).child(x.day === m.today ? "today" : new Date(x.start).toDateString().slice(0, 3))))
-          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).text_color(k.foreground).child(x.title))
-          .when(Boolean(x.join), (e) => e.child(Button(`mt-join-${x.id}`, { label: "Join", size: "sm", variant: "outline", onClick: (_e, cx) => this.openUrl(cx, x.join) }))),
-      ),
-      "No more meetings",
-      () => show("meetings"),
-    );
-  }
-
-  /** One line per pinned app, a click away. */
-  appsCard() {
-    // "Linear · sign in again", or "limited until 12:30" when the source is the app itself.
-    const sourceLine = (o, v) => {
-      const f = failing(v.sources, Date.now());
-      return f && { text: f.label === o.label ? f.words : f.text, tone: f.tone };
-    };
-    const k = tokens();
-    // Meetings have their own card above, unless the calendar fails to read.
-    // Mail shows wherever it is set up, pinned or not.
-    const calendarFails = Boolean(failing(this.apps.meetings?.sources, Date.now()));
-    const items = OVERVIEW.filter((o) => (o.view !== "meetings" || calendarFails) && ((this.pinned ?? DEFAULT_PINNED).includes(o.space) || (o.view === "mail" && this.apps.mail?.enabled)))
-      // The app's own line first; a failing source under it, as its numbers may be old.
-      .map((o) => ({ ...o, line: this.apps[o.view] ? o.line(this.apps[o.view]) : null, source: this.apps[o.view] ? sourceLine(o, this.apps[o.view]) : null }))
-      .filter((o) => o.line || o.source);
-    return this.side(
-      "home-apps",
-      "Apps",
-      "layout-dashboard",
-      items.map((o) => {
-        const tone = o.line?.tone ?? o.source?.tone;
-        return h_flex()
-          .id(`ov-${o.label}`)
-          .min_h(28)
-          .px(6)
-          .mx(-6)
-          .gap(8)
-          .items_center()
-          .rounded(RADIUS.md)
-          .cursor_pointer()
-          .hover((s) => s.bg(k.accent))
-          .on_click(() => (o.open ? o.open(this.apps[o.view]) : show(o.view)))
-          .child(Icon(o.icon, { size: 14, color: tone ? k[tone] : k.mutedFg }))
-          .child(div().w(72).flex_none().text_size(TEXT.sm).font_medium().text_color(k.foreground).child(o.label))
-          .child(
-            v_flex()
-              .flex_1()
-              .min_w(0)
-              .py(o.line && o.source ? 4 : 0)
-              .when(Boolean(o.line), (e) => e.child(div().truncate().text_size(TEXT.sm).text_color(o.line.tone ? k[o.line.tone] : k.mutedFg).child(o.line.text)))
-              .when(Boolean(o.source), (e) => e.child(div().truncate().text_size(o.line ? TEXT.xs : TEXT.sm).text_color(k[o.source.tone]).child(o.source.text))),
-          );
-      }),
-      "Nothing pinned",
-    );
-  }
-
-  /** What changed lately, newest first: reviews asked, CI, tickets, merges, releases, routines. */
-  activity() {
-    const k = tokens();
-    const rows = (this.events ?? []).slice(0, 8).map((e, i) =>
-      h_flex()
-        .id(`ev-${i}`)
-        .gap(8)
-        .items_start()
-        .cursor_pointer()
-        .on_click(() => cx_go(e))
-        .child(div().flex_1().min_w(0).text_size(TEXT.sm).text_color(k.foreground).truncate().child(e.title))
-        .child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(dur(Date.now() - (e.at ?? Date.now())))),
-    );
-    return this.side("home-activity", "Activity", "history", rows, "Nothing happened lately");
-  }
-
   skeleton() {
-    return h_flex().w_full().gap(12).children([0, 1, 2, 3, 4].map(() => v_flex().flex_1().gap(8).p(16).rounded(RADIUS.lg).child(Skeleton({ h: 12, w: 80 })).child(Skeleton({ h: 28, w: 48 }))));
+    return v_flex().w_full().gap(10).children([0, 1, 2, 3, 4].map(() => Skeleton({ h: 14, w: 420 })));
   }
 
   lostBanner(narrow) {
@@ -930,50 +908,6 @@ export default class Home {
         ToneButton("lost-resume", { label: "Resume all", tone: k.info, kbd: layoutName() === "cockpit" && keyFor("cockpit.resume") ? keyText(keyFor("cockpit.resume")) : undefined, onClick: (_e, cx) => cx.spawn(async (cx) => this.act(cx, "lost", "Resuming…", () => hub.act("home", "resume", []))) }),
       ],
     });
-  }
-
-  nextMove(cols, narrow) {
-    const k = tokens();
-    const ask = cols.all.needs.find((c) => c.agent);
-    if (ask) {
-      const a = ask.agent;
-      const q = a.question;
-      const facts = [a.repo ?? a.space_name, a.branch, a.since ? `waiting ${dur(this.now - a.since)}` : null, a.ticket].filter(Boolean).join(" · ");
-      const meta = h_flex().w_full().gap(6).items_center().child(AgentLogo(a, { size: 13, color: k.mutedFg, tooltip: a.agent_name, id: "home-next-logo" })).child(div().flex_1().min_w(0).whitespace_normal().text_size(TEXT.sm).text_color(k.mutedFg).child(facts));
-      const replying = this.replying === a.address;
-      const choices = q?.choices ?? [];
-      const row =
-        replying
-          ? h_flex().gap(8).pt(6).child(TextField(this.reply, { leading: Icon("message", { size: 14, color: k.mutedFg }) })).child(Button("reply-send", { label: "Send", icon: "send", size: "sm", onClick: (_e, cx) => this.sendReply(cx) }))
-          : choices.length && !q?.terminal_only
-            ? this.choiceRow(a, "next", 6)
-            : null;
-      // A permission shows what it would allow, in full, above its choices; one cockpit cannot show in full has none.
-      const allows = !q?.permission
-        ? null
-        : q.view
-          ? PlanRow(`next-${a.address}`, q, () => openPlan(a, q.view))
-          : AllowsBlock(`next-${a.address}`, q.preview, { cut: q.cut === true, note: q.terminal_only, markdown: q.markdown === true });
-      const body = allows && row ? v_flex().gap(6).pt(6).child(allows).child(row) : (row ?? allows);
-      return Callout("home-next", {
-        tone: k.blocked,
-        label: "Next move",
-        icon: "hand",
-        // Beside the side cards the callout is narrow: its actions go under the question.
-        stack: narrow || this.width < 1500,
-        title: q?.text ? `${a.title} asks: “${q.text}”` : a.waits ? `${a.title}: ${a.waits.text}` : `${a.title} is waiting for you`,
-        meta,
-        body: body ?? undefined,
-        actions: [
-          !replying && !q?.permission && !a.waits && Button("next-reply", { label: narrow ? null : "Reply", icon: "message", variant: "outline", size: narrow ? "icon-sm" : "sm", kbd: narrow ? null : "t", tooltip: "Type an answer here  t", onClick: (_e, cx) => this.startReply(cx, a) }),
-          Button("next-beside", { label: narrow ? null : "Open beside", icon: "panel-right", variant: "outline", size: narrow ? "icon-sm" : "sm", tooltip: "Its terminal beside the board  f", onClick: (_e, cx) => this.openBeside(cx, a) }),
-          ToneButton("next-go", { label: "Go to agent", tone: k.blocked, kbd: "⏎", onClick: () => goToAgent(a) }),
-          // No key here: x dismisses the card the person picked, never the one the board opened on.
-          dismissable(a.row) && Button("next-dismiss", { label: narrow ? null : "Dismiss", icon: "x", variant: "ghost", size: narrow ? "icon-sm" : "sm", tooltip: "Dismiss until it asks something new", onClick: (_e, cx) => this.dismiss(cx, ask, false) }),
-        ].filter(Boolean),
-      });
-    }
-    return null;
   }
 
   choiceRow(a, prefix, pad = 0) {
@@ -1015,243 +949,6 @@ export default class Home {
             .child(div().max_w(260).truncate().text_size(TEXT.sm).text_color(k.foreground).child(c.label));
         }),
       )
-      .when(multi, (e) =>
-        e.child(ToneButton(`${prefix}-submit-${a.address}`, { label: `Submit · ${picked.size}`, tone: k.blocked, onClick: (_e, cx) => this.answer(cx, a, { choices: [...picked] }) })),
-      );
-  }
-
-  board(cols, wide, narrow) {
-    const k = tokens();
-    const column = (c) => {
-      const list = cols[c.stage];
-      const dimmed = this.focusMode && c.stage !== "needs";
-      const archive =
-        c.stage === "done" && list.some((x) => x.agent && !x.archived)
-          ? Button("archive-all", { label: "Archive all", variant: "ghost", size: "sm", tooltip: "Fold every done agent's tab away (they keep running)", onClick: (_e, cx) => this.archiveAll(cx, list) })
-          : null;
-      return v_flex()
-        .id(`col-${c.stage}`)
-        .flex_1()
-        .min_w(0)
-        .gap(10)
-        .when(dimmed, (e) => e.opacity(0.28))
-        .child(StageHeading(`head-${c.stage}`, c.label, { color: k[c.tone], count: list.length, pulse: Boolean(c.pulse) && list.length > 0, spin: Boolean(c.spin) && list.length > 0, action: archive ?? undefined }))
-        .child(div().id(`cards-${c.stage}`).w_full().flex().flex_row().flex_wrap().gap(14).children(list.map((card) => div().w(narrow ? "100%" : 440).flex_none().child(this.card(card, c.stage === "pinned" ? COLUMNS.find((x) => x.stage === card.stage) ?? c : c)))))
-        .when(!list.length, (e) => e.child(this.emptyColumn(c)))
-        .when(c.stage === "done" && cols.archived > 0, (e) =>
-          e.child(
-            Button("show-archived", { label: this.showArchived ? `Hide ${cols.archived} archived` : `${cols.archived} archived`, icon: "archive", variant: "ghost", size: "sm", onClick: (_e, cx) => { this.showArchived = !this.showArchived; cx.notify(); } }),
-          ),
-        );
-    };
-    // Stages with cards each get a row of them; the empty ones say so on one line, so no blank columns fill the screen.
-    const full = COLUMNS.filter((c) => cols[c.stage].length || (c.stage === "done" && cols.archived > 0));
-    const empty = COLUMNS.filter((c) => !full.includes(c) && c.stage !== "pinned");
-    const quiet = { needs: "nothing needs you", working: "nothing working", ready: "nothing to land", done: "nothing finished lately" };
-    return v_flex()
-      .w_full()
-      .gap(22)
-      .children(full.map((c) => column(c).flex_none().w_full()))
-      .when(empty.length > 0, (e) =>
-        e.child(
-          h_flex()
-            .gap(14)
-            .flex_wrap()
-            .children(empty.map((c) => h_flex().gap(6).items_center().text_size(TEXT.sm).text_color(k.dim).child(div().size(6).rounded(3).bg(alpha(k[c.tone], 0.6))).child(quiet[c.stage]))),
-        ),
-      );
-  }
-
-  emptyColumn(c) {
-    const k = tokens();
-    const text = { needs: "No question waits for you", working: "No agent is working", ready: "Nothing to land yet", done: "Nothing finished lately" }[c.stage];
-    return h_flex().h(56).px(14).items_center().justify_center().rounded(RADIUS.lg).border_1().border_color(alpha(k.border, 0.8)).text_size(TEXT.sm).text_color(k.dim).child(text);
-  }
-
-  programIcon(a) {
-    const k = tokens();
-    if (a) return AgentLogo(a, { size: 14, color: k.mutedFg, tooltip: a.agent_name, id: `home-logo-${a.address}` });
-    return Icon("git-pull-request", { size: 14, color: k.mutedFg });
-  }
-
-  card(card, col) {
-    const k = tokens();
-    const a = card.agent;
-    const tone = a?.status === "failed" && card.stage === "needs" ? k.destructive : k[col.tone];
-    const pr = card.pr ?? a?.pr ?? null;
-    const sel = card.key === this.sel;
-    const busy = this.busy.get(card.key);
-    const flash = this.flashes.of(card.key);
-    const showing = this.hover.is(card.key) || sel;
-    const isAgentCard = card.kind === "agent";
-
-    const timer = !isAgentCard
-      ? card.stage === "land"
-        ? "ready"
-        : pr?.failed?.length
-          ? "failing"
-          : "changes asked"
-      : card.stage === "needs"
-        ? `${a.status === "failed" ? "stopped" : "waiting"}${a.since ? ` ${dur(this.now - a.since)}` : ""}`
-        : card.stage === "working"
-          ? a.working
-            ? dur(this.now - a.working)
-            : "working"
-          : card.stage === "ready"
-            ? "ready"
-            : a.landed
-              ? "merged"
-              : a.since
-                ? `${dur(this.now - a.since)} ago`
-                : a.status;
-    const title = isAgentCard ? a.title : pr?.title ?? "";
-    const facts = [];
-    const ticket = a?.ticket ?? pr?.ticket;
-    if (ticket) facts.push(Chip(ticket, { mono: true, icon: "ticket" }));
-    const checks = pr?.checks ?? a?.checks;
-    if (pr?.number) facts.push(Chip(`#${pr.number}`, { id: `${card.key}-pr`, mono: true, icon: "git-pull-request", tooltip: pr.title ?? "Open the PR", onClick: (_e, cx) => this.openUrl(cx, pr.url) }));
-    const ci = pr?.ci ?? a?.ci;
-    if (ci === "SUCCESS") facts.push(Chip(checks?.total ? `${checks.done ?? checks.total}/${checks.total} checks` : "checks", { color: k.success, icon: "check" }));
-    else if (ci === "FAILURE" || ci === "ERROR") facts.push(Chip(pr?.failed?.length ? pr.failed.slice(0, 2).join(", ") : "checks", { color: k.destructive, icon: "x" }));
-    else if (ci === "PENDING") facts.push(Chip("checks running", { color: k.warning, icon: "loader" }));
-    if (pr?.review === "APPROVED") facts.push(Chip("approved", { color: k.success }));
-    else if (pr?.review === "CHANGES_REQUESTED") facts.push(Chip("changes asked", { color: k.destructive }));
-    const ch = a?.changes;
-    if (ch && (ch.added || ch.removed)) facts.push(h_flex().gap(4).child(Mono(`+${ch.added ?? 0}`, { color: k.success })).child(Mono(`−${ch.removed ?? 0}`, { color: k.destructive })));
-    if (ch?.files) facts.push(Mono(plural(ch.files, "file")));
-    // The session's cost as cockpit estimates it from the transcript.
-    if (a?.cost) facts.push(Mono(`~${money(a.cost)} estimated`));
-    // What its processes cost the machine: a hot one shows in warning, a runaway in red.
-    if (a?.load) {
-      const hot = a.load.cpu >= 150 ? k.destructive : a.load.cpu >= 60 ? k.warning : k.mutedFg;
-      facts.push(
-        h_flex()
-          .id(`${card.key}-load`)
-          .gap(4)
-          .items_center()
-          .tooltip(`CPU ${a.load.cpu}% of a core · ${a.load.mem} MB, the last two minutes`)
-          .when((a.load.history?.length ?? 0) > 1, (e) => e.child(Sparkline(a.load.history, { w: 36, h: 12, color: hot })))
-          .child(Mono(`${a.load.cpu}% · ${a.load.mem >= 1000 ? `${(a.load.mem / 1000).toFixed(1)} GB` : `${a.load.mem} MB`}`, { color: hot })),
-      );
-    }
-    // Set aside by the person: it still waits, and says so quietly.
-    if (a?.dismissed) facts.push(Chip("Dismissed", { id: `${card.key}-dismissed`, icon: "x", tooltip: a.waits?.text ?? a.question?.text ?? "It still waits: bring it back to answer it here" }));
-    const queued = this.queue?.queues?.[a ? a.handle : ""]?.length ?? 0;
-    if (queued) facts.push(Chip(`${queued} queued`, { color: k.info, icon: "list-ordered" }));
-
-    const actions = [];
-    if (busy) actions.push(h_flex().gap(6).items_center().child(Spinner({ size: 12, color: tone })).child(div().text_size(TEXT.sm).text_color(k.mutedFg).child(busy)));
-    else if (card.stage === "needs" && isAgentCard && a.status !== "blocked" && a.status !== "failed") {
-      actions.push(ToneButton(`${card.key}-fix`, { label: "Ask it to fix", tone, onClick: (_e, cx) => this.tell(cx, a, a.ci === "FAILURE" ? "The PR's checks fail: look at the failing jobs and fix them." : "Changes were requested on the PR: read the review comments and address them.") }));
-      actions.push(Button(`${card.key}-go`, { label: "Go to agent", variant: "outline", size: "sm", onClick: () => goToAgent(a) }));
-      if (pr?.url) actions.push(Button(`${card.key}-open`, { label: "Open PR", variant: "ghost", size: "sm", onClick: (_e, cx) => this.openUrl(cx, pr.url) }));
-    } else if (card.stage === "needs" && isAgentCard) {
-      if (!a.question?.choices?.length && !a.waits) actions.push(ToneButton(`${card.key}-reply`, { label: "Reply", tone, kbd: "t", onClick: (_e, cx) => this.startReply(cx, a) }));
-      actions.push(Button(`${card.key}-beside`, { label: "Open beside", variant: "outline", size: "sm", onClick: (_e, cx) => this.openBeside(cx, a) }));
-      actions.push(Button(`${card.key}-go`, { label: "Go to agent", variant: "ghost", size: "sm", onClick: () => goToAgent(a) }));
-      if (dismissable(a.row)) actions.push(Button(`${card.key}-dismiss`, { label: "Dismiss", icon: "x", variant: "ghost", size: "sm", kbd: "x", tooltip: "Dismiss until it asks something new", onClick: (_e, cx) => (cx.stop_propagation(), this.run("dismiss", card, cx)) }));
-    } else if (card.stage === "fix") {
-      actions.push(ToneButton(`${card.key}-fix`, { label: `Fix with ${this.home?.agent?.name ?? "the agent"}`, tone: k.destructive, onClick: (_e, cx) => cx.spawn(async (cx) => this.act(cx, card.key, "Starting…", () => hub.act("inbox", "fix_ci", [pr.url]))) }));
-      actions.push(Button(`${card.key}-open`, { label: "Open PR", variant: "outline", size: "sm", onClick: (_e, cx) => this.openUrl(cx, pr.url) }));
-    } else if (card.stage === "ready" || card.stage === "land") {
-      if (pr?.url) actions.push(ToneButton(`${card.key}-merge`, { label: "Merge", tone: k.success, kbd: "m", onClick: (_e, cx) => this.merge(cx, pr) }));
-      if (pr?.url) actions.push(Button(`${card.key}-open`, { label: "Open PR", variant: "outline", size: "sm", onClick: (_e, cx) => this.openUrl(cx, pr.url) }));
-      if (a) actions.push(Button(`${card.key}-go`, { label: "Go to agent", variant: "ghost", size: "sm", onClick: () => goToAgent(a) }));
-    } else if (showing && isAgentCard) {
-      actions.push(Button(`${card.key}-go`, { label: "Go to agent", variant: "outline", size: "sm", onClick: () => goToAgent(a) }));
-      if (a.dismissed && !a.remote) actions.push(Button(`${card.key}-restore`, { label: "Bring back", icon: "undo", variant: "ghost", size: "sm", kbd: "x", tooltip: "Back to Needs you", onClick: (_e, cx) => (cx.stop_propagation(), this.run("restore", card, cx)) }));
-      if (card.stage === "done") actions.push(Button(`${card.key}-archive`, { label: "Archive", icon: "archive", variant: "ghost", size: "sm", kbd: "a", onClick: (_e, cx) => this.archive(cx, a) }));
-      if (card.stage === "working") actions.push(Button(`${card.key}-queue`, { label: "Queue a prompt", icon: "list-ordered", variant: "ghost", size: "sm", onClick: (_e, cx) => this.run("queue", card, cx) }));
-      if (card.stage === "working" && a.row?.stoppable && !a.remote) actions.push(Button(`${card.key}-stop`, { label: "Stop", icon: "square", variant: "ghost", size: "sm", kbd: "x", onClick: (_e, cx) => this.run("stop", card, cx) }));
-    }
-
-    if (isAgentCard && showing && !busy) {
-      const on = pinsNow().includes(a.handle);
-      actions.push(Button(`${card.key}-pin`, { icon: on ? "pin-off" : "pin", variant: "ghost", size: "sm", kbd: "p", tooltip: on ? "Unpin" : "Pin to the top", onClick: (_e, cx) => (cx.stop_propagation(), this.run("pin", card, cx)) }));
-    }
-
-    // A driven session a restart paused says so where its recap goes.
-    const recap = a?.row?.paused ? "Paused · picks up when you write" : a?.recap && card.stage !== "needs" ? String(a.recap).split("\n").find((l) => l.trim()) : null;
-    const replying = isAgentCard && this.replying === a.address;
-    let body = v_flex()
-      .flex_1()
-      .min_w(0)
-      .px(12)
-      .py(10)
-      .gap(7)
-      .child(
-        h_flex()
-          .w_full()
-          .gap(6)
-          .items_center()
-          .child(this.programIcon(a))
-          .when(Boolean(card.project), (e) => e.child(Chip(card.project, { color: k.t.ansi4 })))
-          .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.dim).child(a?.branch ?? pr?.branch ?? a?.space_name ?? ""))
-          .child(Mono(timer, { color: card.stage === "needs" ? tone : card.stage === "ready" ? k.success : k.mutedFg })),
-      )
-      .child(div().w_full().truncate().text_size(13.5).font_medium().text_color(k.foreground).child(title))
-      .when(card.stage === "needs" && isAgentCard, (e) =>
-        e.child(
-          v_flex()
-            .w_full()
-            .px(10)
-            .py(8)
-            .gap(4)
-            .rounded(RADIUS.md)
-            .bg(alpha(tone, 0.1))
-            .child(div().text_size(10.5).font_semibold().text_color(tone).child(a.waits ? (a.waits.kind === "limit" ? "AT ITS LIMIT" : "WAITS FOR YOU") : a.status === "blocked" ? "ASKS YOU" : a.status === "failed" ? "STOPPED WITH AN ERROR" : "TO FIX"))
-            .child(div().w_full().whitespace_normal().text_size(TEXT.sm).text_color(k.foreground).child(a.question?.text || a.waits?.text || (a.status === "blocked" ? "It stopped and waits for you." : a.status === "failed" ? a.error || "It stopped on an error: look at its terminal." : a.ci === "FAILURE" ? "Its PR's checks fail: tell it to fix them." : "Changes were asked on its PR.")))
-            .when(Boolean(a.question?.permission) && Boolean(a.question?.view), (e) => e.child(PlanRow(`${card.key}-q`, a.question, () => openPlan(a, a.question.view))))
-            .when(Boolean(a.question?.permission) && !a.question?.view, (e) =>
-              e.child(
-                AllowsBlock(`${card.key}-q`, a.question.preview, {
-                  cut: a.question.cut === true,
-                  note: a.question.terminal_only,
-                  markdown: a.question.markdown === true,
-                  open: Boolean(this.opened?.has(a.address)),
-                  onToggle: (cx) => {
-                    this.opened ??= new Set();
-                    this.opened.has(a.address) ? this.opened.delete(a.address) : this.opened.add(a.address);
-                    cx.notify();
-                  },
-                }),
-              ),
-            )
-            .when(Boolean(a.question?.choices?.length) && !a.question?.terminal_only, (e) => e.child(this.choiceRow(a, card.key, 4))),
-        ),
-      )
-      .when(replying, (e) => e.child(h_flex().gap(6).child(TextField(this.reply)).child(Button(`${card.key}-send`, { icon: "send", size: "icon-sm", onClick: (_e, cx) => this.sendReply(cx) }))))
-      .when(Boolean(recap), (e) => e.child(div().w_full().truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(recap ?? "")))
-      .when(facts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(6).items_center().children(facts)))
-      .when(actions.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(6).items_center().children(actions)));
-
-    let el = div()
-      .id(`card-${card.key}`)
-      .w_full()
-      .flex_none()
-      .flex()
-      .flex_row()
-      .relative()
-      .rounded(RADIUS.lg)
-      .overflow_hidden()
-      .border_1()
-      .border_color(sel ? alpha(tone, 0.7) : k.border)
-      .bg(card.stage === "needs" ? alpha(tone, 0.04) : k.card)
-      .cursor_pointer()
-      .hover((s) => s.border_color(alpha(tone, 0.5)))
-      .on_click((e, cx) => {
-        this.sel = this.chosen = card.key;
-        if (e.click_count > 1) this.run("go", card, cx);
-        cx.notify();
-      })
-      .on_mouse_down("right", (_e, cx) => {
-        this.sel = this.chosen = card.key;
-        this.menu(card);
-        cx.notify();
-      })
-      .child(div().w(3).flex_none().bg(tone))
-      .child(body);
-    if (flash) el = el.child(div().id(`card-${card.key}-flash`).absolute().inset_0().bg(alpha(flash.color ?? tone, 0.25)).opacity(flash.on ? 1 : 0).transition("opacity", { duration: 1400, easing: "ease-out" }));
-    return this.hover.track(el, card.key);
+      .when(multi, (e) => e.child(ToneButton(`${prefix}-submit-${a.address}`, { label: `Submit · ${picked.size}`, tone: k.blocked, onClick: (_e, cx) => this.answer(cx, a, { choices: [...picked] }) })));
   }
 }

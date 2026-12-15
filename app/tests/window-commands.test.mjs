@@ -222,6 +222,77 @@ test("Home's menu items fork and arm a merge only from its menu; a bare one pick
   assert.deepEqual(plain(acts[0]), { app: "agents", action: "fork", args: [{ terminal: "app:t3", place: "tab" }] });
 });
 
+test("Home opens one line at a time: a second line closes the first, a second click closes it, Enter opens the line moved to", async () => {
+  const { mod } = await fixture({ shown: "home" });
+  const h = home(mod, [perm("t40", "def", 1), perm("t41", "abc", 2)]);
+  const { cx } = context();
+  const [first, second] = h.flat(h.columns(h.cards()));
+  h.toggleOpen(cx, first);
+  assert.equal(h.open, first.key);
+  h.toggleOpen(cx, second);
+  assert.equal(h.open, second.key, "opening a line closes the one open");
+  h.toggleOpen(cx, second);
+  assert.equal(h.open, null, "a second click closes it");
+  h.sel = first.key;
+  h.key({ keystroke: "j" }, cx);
+  h.key({ keystroke: "enter" }, cx);
+  assert.equal(h.open, second.key, "Enter opens the line moved to");
+  h.key({ keystroke: "escape" }, cx);
+  assert.equal(h.open, null, "Esc closes it");
+});
+
+test("Home's line actions: Merge asks first, Send to agent hands the failure to the agent on the branch, Start agent and Rerun", async () => {
+  const { mod, requests, overlays } = await fixture({ shown: "home" });
+  const h = home(mod, [t3]);
+  const failing = { repo: "api", number: 9, title: "Quota per plan", url: PR, branch: "feat", base: "main", review: null, ci: "FAILURE", failed: ["lint"], draft: false, run: { workflowId: "77", slug: "acme/api", outcome: "failed" } };
+  const ready = { repo: "api", number: 12, title: "Router v7", url: "https://github.com/acme/api/pull/12", branch: "me/router", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false };
+  h.home = { prs: [failing, ready] };
+  const { cx, settled } = context();
+  const cards = h.columns(h.cards()).prs;
+  const fail = cards.find((c) => c.pr.number === 9), land = cards.find((c) => c.pr.number === 12);
+  assert.equal(fail.agent?.address, "t3", "the agent on the PR's branch");
+  assert.equal(land.agent, null);
+  h.doAction(cx, land, "merge");
+  assert.match(h.confirm.title, /Merge api#12/, "a merge asks first");
+  h.confirm = null;
+  h.doAction(cx, fail, "send");
+  await settled();
+  assert.deepEqual([requests.at(-1).app, requests.at(-1).action, requests.at(-1).args[0].failedChecks, requests.at(-1).args[2]], ["inbox", "fix_ci", ["lint"], "here"]);
+  h.rerun(cx, fail);
+  await settled();
+  assert.deepEqual([requests.at(-1).action, requests.at(-1).armed], ["rerun", "rerun-77"]);
+  h.doAction(cx, land, "start");
+  assert.equal(overlays.at(-1).props.app, "start");
+  assert.equal(overlays.at(-1).props.source, ready.url, "Start work opens on the PR");
+});
+
+test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {
+  const { mod, requests, urls, calls } = await fixture({ shown: "home" });
+  const h = home(mod, [t3]);
+  h.home = { prs: [
+    { repo: "api", number: 9, title: "Quota per plan", url: PR, branch: "feat", base: "main", review: null, ci: "FAILURE", failed: ["lint"], draft: false },
+    { repo: "api", number: 12, title: "Router v7", url: "https://github.com/acme/api/pull/12", branch: "me/router", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false },
+  ] };
+  const { cx, settled } = context();
+  const at = (number) => h.columns(h.cards()).prs.find((c) => c.pr.number === number).key;
+  h.sel = h.chosen = at(12);
+  h.key({ keystroke: "m" }, cx);
+  assert.match(h.confirm?.title ?? "", /Merge api#12/);
+  h.key({ keystroke: "escape" }, cx);
+  assert.equal(h.confirm, null);
+  h.sel = h.chosen = at(9);
+  h.key({ keystroke: "m" }, cx);
+  assert.equal(h.confirm, null, "m merges only a PR ready to merge");
+  h.key({ keystroke: "s" }, cx);
+  h.key({ keystroke: "o" }, cx);
+  await settled();
+  assert.equal(requests.at(-1).action, "fix_ci");
+  assert.equal(urls.at(-1), PR);
+  h.sel = h.chosen = "a:t3";
+  h.key({ keystroke: "g" }, cx);
+  assert.ok(calls.some((c) => c[0] === "agent.focus" && c[1]?.terminal === "t3"), "g brings the agent's terminal in front");
+});
+
 test("a window command picks no card of Home's: the next real digit answers only a card the person moved to", async () => {
   const { mod, acts } = await fixture({ shown: "home" });
   const h = home(mod, [perm("t40", "def", 1), perm("t41", "abc", 2)]);
@@ -237,7 +308,7 @@ test("a window command picks no card of Home's: the next real digit answers only
   h.key({ keystroke: "1" }, cx);
   await settled();
   assert.equal(acts.length, 0, "a card a window command pointed at takes no digit either");
-  assert.match(h.toasts.msgs.at(-1), /Pick its card first/);
+  assert.match(h.toasts.msgs.at(-1), /Pick its line first/);
   h.key({ keystroke: "j" }, cx);
   h.key({ keystroke: "1" }, cx);
   await settled();
@@ -258,7 +329,7 @@ test("a question's number on Home answers only a card the person moved to, never
   h.key({ keystroke: "1" }, cx);
   await settled();
   assert.equal(acts.length, 0, "the card the board opened on takes none either");
-  assert.match(h.toasts.msgs.at(-1), /Pick its card first/);
+  assert.match(h.toasts.msgs.at(-1), /Pick its line first/);
   h.key({ keystroke: "j" }, cx);
   h.key({ keystroke: "2" }, cx);
   await settled();
@@ -572,7 +643,7 @@ test("x on Home dismisses only the card the person moved to, by a key they press
   h.key({ keystroke: "x" }, cx);
   await settled();
   assert.deepEqual(dismissals(acts), [], "the card the board opened on is not dismissed");
-  assert.match(h.toasts.msgs.at(-1), /Pick its card first/);
+  assert.match(h.toasts.msgs.at(-1), /Pick its line first/);
   h.command("home:dismiss:a:t40", cx);
   h.command("home:beside:a:t40", cx);
   h.key({ keystroke: "x" }, cx);

@@ -9,6 +9,7 @@ import { run, notify } from "herdr";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { fleet, counts } from "./fleet.js";
+import { TONE, prLines, prsOf, prCounts, prTallyWords } from "./homelines.js";
 import { show, agentInView } from "./screens.js";
 import { runCommand, togglePanel, hint, lend, settle } from "./commands.js";
 import { tokens, TEXT, RADIUS, Icon, Spinner, Mono, openMenu } from "./ui.js";
@@ -89,6 +90,10 @@ export default class Status {
     const queued = this.queue?.count ?? 0;
     const lost = this.home?.lost?.length ?? 0;
     const ready = board.ready;
+    // My PRs by what they wait on, drafts left out, and the reviews asked of me: the chip that opens Home.
+    const tally = prCounts(prLines(prsOf(this.home))).filter((c) => c.tone !== TONE.draft);
+    const asked = this.home?.asked?.length ?? 0;
+    const prColor = { fail: k.destructive, run: k.working, wait: k.mutedFg, ok: k.success };
 
     const item = (id, el, { onClick, tooltip, button = false } = {}) => {
       let e = h_flex().id(id).h(26).px(8).gap(6).flex_none().items_center().rounded(RADIUS.md).text_size(TEXT.sm).text_color(k.mutedFg);
@@ -113,6 +118,8 @@ export default class Status {
       item("st-working", [count("working") ? Spinner({ size: 12, color: k.working }) : dot(k.border), div().child(`${count("working")} working`)], { onClick: () => show("home"), tooltip: hint("Home", "cockpit.home") }),
       w >= 640 && item("st-ready", [dot(ready ? k.success : k.border), div().child(`${ready} ready`)], { onClick: () => show("home"), tooltip: "Agents whose PR is approved and green" }),
       w >= 640 && item("st-done", [dot(count("done") ? k.done : k.border), div().child(`${count("done")} done`)], { onClick: (_e, cx) => this.command("next:done", cx), tooltip: hint("Next finished agent", "cockpit.next:done") }),
+      w >= 520 && (tally.length > 0 || asked > 0) && sep(),
+      w >= 520 && (tally.length > 0 || asked > 0) && item("st-prs", [div().child("PRs"), ...tally.map((c) => Mono(`${c.glyph} ${c.n}`, { size: TEXT.sm, color: prColor[c.tone] })), asked > 0 && Mono(`? ${asked}`, { size: TEXT.sm, color: k.blocked })].filter(Boolean), { onClick: () => show("home"), tooltip: `${prTallyWords(tally, asked)} · Home`, button: true }),
     ].filter(Boolean);
 
     // The branch and links of the agent in view on the right, always in the hub's order (PRs, ticket, CI, deploy, cited pages);

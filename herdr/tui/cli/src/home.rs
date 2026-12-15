@@ -61,9 +61,15 @@ fn pr_card(pr: &Value, ci: &Value) -> Value {
         "ci": pr["ci"],
         "failed": pr["failedChecks"],
         "draft": pr["isDraft"] == true,
+        "merge": pr["merge"],
+        "headOid": pr["headOid"],
+        "threads": pr["threads"],
+        "author": pr["author"],
+        "authorName": pr["authorName"],
         "updated": s(pr, "updatedAt"),
         "running": run.is_some_and(|r| r["isRunning"] == true),
         "checks": run.map(|r| json!({"done": r["done"], "total": r["total"]})).unwrap_or(Value::Null),
+        "run": run.cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -83,6 +89,13 @@ pub fn model(inbox: &Value, ci: &Value, now: DateTime<Local>) -> Value {
         .map(|p| pr_card(p, ci))
         .collect();
 
+    let prs: Vec<Value> = mine.iter().map(|p| pr_card(p, ci)).collect();
+    let mut asked: Vec<Value> = Vec::new();
+    for p in list(&inbox["direct"]).iter().chain(list(&inbox["team"])) {
+        if !s(p, "url").is_empty() && !asked.iter().any(|a| a["url"] == p["url"]) {
+            asked.push(pr_card(p, ci));
+        }
+    }
     let today = now.date_naive();
     let merged: Vec<(NaiveDate, Option<f64>, &Value)> = list(&inbox["merged"])
         .iter()
@@ -147,6 +160,8 @@ pub fn model(inbox: &Value, ci: &Value, now: DateTime<Local>) -> Value {
         .collect();
 
     json!({
+        "prs": prs,
+        "asked": asked,
         "ready": ready,
         "fixing": fixing,
         "waiting": waiting,
@@ -213,6 +228,7 @@ mod tests {
         let m = model(&inbox, &ci, now);
         assert_eq!(m["ready"][0]["ticket"], "ENG-412");
         assert_eq!(m["ready"][0]["checks"]["total"], 7);
+        assert_eq!(m["ready"][0]["run"]["done"], 7, "the CI run rides along, for a rerun or a fix");
         assert_eq!(m["fixing"][0]["number"], 2);
         assert_eq!(m["waiting"][0]["number"], 3);
         assert_eq!(m["landed"]["today"], 1);
@@ -227,5 +243,24 @@ mod tests {
         assert_eq!(m["week"]["median_hours"], 14.0);
         assert_eq!(m["week"]["repos"][0]["repo"], "api");
         assert_eq!(m["week"]["reviews"], 1);
+    }
+
+    #[test]
+    fn every_pr_of_mine_and_every_review_asked_of_me_with_its_merge_state() {
+        let now = Local.with_ymd_and_hms(2026, 10, 28, 15, 0, 0).unwrap();
+        let mut draft = pr(4, "", "SUCCESS", "me/spike");
+        draft["isDraft"] = json!(true);
+        let mut behind = pr(5, "APPROVED", "SUCCESS", "me/docs");
+        behind["merge"] = json!("BEHIND");
+        behind["threads"] = json!(2);
+        let asked = json!({"repo": "api", "number": 9, "title": "Billing queue", "url": "u9", "author": "priya", "authorName": "Priya"});
+        let inbox = json!({"mine": [draft, behind], "direct": [asked.clone()], "team": [asked, {"repo": "web", "number": 3, "url": "u3"}]});
+        let m = model(&inbox, &json!({}), now);
+        let numbers = |key: &str| m[key].as_array().unwrap().iter().map(|p| p["number"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(numbers("prs"), [4, 5], "a draft is one of my PRs too");
+        assert_eq!(m["prs"][0]["draft"], true);
+        assert_eq!((&m["prs"][1]["merge"], &m["prs"][1]["threads"]), (&json!("BEHIND"), &json!(2)));
+        assert_eq!(numbers("asked"), [9, 3], "a review asked of me and of my team counts once");
+        assert_eq!(m["asked"][0]["authorName"], "Priya");
     }
 }
