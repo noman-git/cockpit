@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { TONE, agentCounts, agentGroup, agentLines, agentOn, groupLines, hoverAction, prCounts, prGroup, prLines, prStatus, prsOf, prTallyWords, reviewLines } from "../mods/cockpit/homelines.js";
+import { TONE, agentCounts, agentGroup, agentLines, agentOn, foldKey, groupCounts, groupLines, hoverAction, prCounts, prGroup, prLines, prStatus, prsOf, prTallyWords, reviewLines } from "../mods/cockpit/homelines.js";
 
 const pr = (over) => ({ repo: "api", number: 1, title: "t", url: `https://github.com/acme/${over.repo ?? "api"}/pull/${over.number ?? 1}`, branch: "me/x", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false, running: false, ...over });
 
@@ -165,4 +165,12 @@ test("agents group by space, else by folder; a group that needs you comes first;
 test("a review groups by its PR's repo", () => {
   const [line] = reviewLines([pr({ repo: "mobile", number: 512 })]);
   assert.equal(prGroup(line), "mobile");
+});
+
+test("a folded group's counts: by tone for PRs and agents, how many for reviews", () => {
+  const lines = prLines([pr({ number: 1, ci: "FAILURE", failed: ["lint"] }), pr({ number: 2, review: null }), pr({ number: 3, review: null })]);
+  assert.deepEqual(groupCounts(lines, "pr").map((c) => [c.glyph, c.n]), [["✕", 1], ["○", 2]]);
+  assert.deepEqual(groupCounts(reviewLines([pr({}), pr({ number: 2 })]), "review").map((c) => [c.glyph, c.n]), [["?", 2]]);
+  assert.deepEqual(groupCounts([], "review"), []);
+  assert.equal(foldKey("prs", "api"), "prs:api");
 });

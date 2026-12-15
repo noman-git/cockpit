@@ -5,7 +5,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
-import { run, spaces, setShared, layout } from "herdr";
+import { run, spaces, shared, setShared, layout } from "herdr";
 import { findNode } from "./status.js";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
@@ -17,7 +17,7 @@ import { keyFor, keyText, available } from "./commands.js";
 import { openStart } from "./start.js";
 import { take } from "./person.js";
 import { Started } from "./doctor.js";
-import { TONE, agentLines, prLines, prsOf, reviewLines, agentCounts, prCounts, hoverAction, groupLines, agentGroup, prGroup } from "./homelines.js";
+import { TONE, agentLines, prLines, prsOf, reviewLines, agentCounts, prCounts, hoverAction, groupLines, agentGroup, prGroup, groupCounts, foldKey } from "./homelines.js";
 import { tokens, TEXT, RADIUS, alpha, Icon, Spinner, Button, TextField, Toaster, Flashes, AlertDialog, HubDown, openMenu, Mono, dur, Chip, Callout, ToneButton, Skeleton, installPanel } from "./ui.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
@@ -31,6 +31,12 @@ const idOf = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, "_");
 /** Home's width under which its two columns stack: a column narrower than about 520 px leaves a title no room. */
 const STACK_BELOW = 1100;
 
+/** Where Home keeps the folded groups (`section:name`), shared and kept across restarts as the pins are. */
+const FOLDED_KEY = "cockpit.home.folded";
+
+/** The section a card belongs to. */
+const sectionOf = (card) => (card.kind === "agent" ? "agents" : card.kind === "pr" ? "prs" : "reviews");
+
 /** How long a fetched detail is kept before an opened line asks again. */
 const FRESH_MS = 60_000;
 
@@ -42,6 +48,7 @@ const HINTS = [
   ["s", "send to agent"],
   ["o", "open on GitHub"],
   ["g", "go to agent"],
+  ["z", "fold"],
   ["n", "new agent"],
 ];
 
@@ -148,20 +155,55 @@ export default class Home {
     ];
   }
 
-  /** The cards per column, and the agents that need me (the keys act on the first when no line is picked). */
+  /**
+   * The cards per column, whether each column has several groups (only those draw headings, and only those fold), and
+   * the agents that need me (the keys act on the first when no line is picked).
+   */
   columns(all) {
     const agents = all.filter((c) => c.kind === "agent");
-    return {
-      agents,
-      prs: all.filter((c) => c.kind === "pr"),
-      reviews: all.filter((c) => c.kind === "review"),
-      all: { needs: agents.filter((c) => c.agent?.status === "blocked") },
-    };
+    const prs = all.filter((c) => c.kind === "pr");
+    const reviews = all.filter((c) => c.kind === "review");
+    const several = (cards) => new Set(cards.map((c) => c.group)).size > 1;
+    return { agents, prs, reviews, grouped: { agents: several(agents), prs: several(prs), reviews: several(reviews) }, all: { needs: agents.filter((c) => c.agent?.status === "blocked") } };
   }
 
-  /** Every line top to bottom: the agents, then my PRs, then the reviews. */
+  /** Every line top to bottom that shows: the agents, then my PRs, then the reviews, the folded groups left out. */
   flat(cols) {
-    return [...cols.agents, ...cols.prs, ...cols.reviews];
+    return [...cols.agents, ...cols.prs, ...cols.reviews].filter((c) => !this.hidden(c, cols));
+  }
+
+  /** The folded groups, as `section:name`. */
+  folded() {
+    const live = shared(FOLDED_KEY);
+    return Array.isArray(live) ? live : [];
+  }
+
+  /** Whether a card's group is folded away: only in a column that has several groups. */
+  hidden(card, cols) {
+    const section = sectionOf(card);
+    return Boolean(cols?.grouped?.[section]) && this.folded().includes(foldKey(section, card.group));
+  }
+
+  /**
+   * Folds or unfolds a group. Folding closes the line open in it and moves a pick inside it to the next line that shows
+   * (the one before when none follows).
+   */
+  toggleFold(cx, section, group) {
+    const key = foldKey(section, group);
+    const before = this.flat(this.columns(this.cards()));
+    const folding = !this.folded().includes(key);
+    setShared(FOLDED_KEY, folding ? [...this.folded(), key] : this.folded().filter((k) => k !== key));
+    const inGroup = (c) => sectionOf(c) === section && c.group === group;
+    if (folding) {
+      if (this.open && before.some((c) => c.key === this.open && inGroup(c))) this.open = null;
+      const at = before.findIndex((c) => c.key === this.sel);
+      if (at >= 0 && inGroup(before[at])) {
+        const next = before.slice(at).find((c) => !inGroup(c)) ?? [...before.slice(0, at)].reverse().find((c) => !inGroup(c));
+        this.sel = next?.key ?? null;
+        this.chosen = this.sel;
+      }
+    }
+    cx.notify();
   }
 
   // -------------------------------------------------------------------------------------------------------------------
@@ -466,6 +508,7 @@ export default class Home {
     if (k === "j" || k === "down") this.chosen = (this.move(cols, 1), this.sel);
     else if (k === "k" || k === "up") this.chosen = (this.move(cols, -1), this.sel);
     else if (k === "f") this.toggleFocus(cx, cols);
+    else if (k === "z" && card && cols.grouped[sectionOf(card)]) this.toggleFold(cx, sectionOf(card), card.group);
     else if (k === "escape" && this.open) this.open = null;
     else if (k === "escape" && this.focusMode) this.closeBeside(cx);
     else if (k === "enter" && card) this.toggleOpen(cx, card);
@@ -675,10 +718,15 @@ export default class Home {
     const names = [...new Set(cards.map((c) => c.group))];
     const grouped = names.length > 1;
     const sizes = new Map(names.map((n) => [n, cards.filter((c) => c.group === n).length]));
+    const folded = new Set(this.folded());
     const rows = [];
     cards.forEach((c, i) => {
-      if (grouped && (i === 0 || cards[i - 1].group !== c.group)) rows.push(this.groupHead(id, c.group, sizes.get(c.group), i === 0, k));
-      rows.push(this.lineEl(c, k, cx, grouped));
+      const fold = grouped && folded.has(foldKey(id, c.group));
+      if (grouped && (i === 0 || cards[i - 1].group !== c.group)) {
+        const lines = cards.filter((x) => x.group === c.group).map((x) => x.line);
+        rows.push(this.groupHead(id, c.group, sizes.get(c.group), i === 0, fold, fold ? groupCounts(lines, c.kind) : [], k));
+      }
+      if (!fold) rows.push(this.lineEl(c, k, cx, grouped));
     });
     return v_flex()
       .id(`home-${id}`)
@@ -700,18 +748,27 @@ export default class Home {
       .children(rows);
   }
 
-  /** A group's heading inside a section: its name, and how many lines it holds. */
-  groupHead(id, name, n, first, k) {
+  /**
+   * A group's heading inside a section: ▾ or ▸, its name, and how many lines it holds; folded, its colored counts in
+   * place of that number. A click folds or unfolds it.
+   */
+  groupHead(id, name, n, first, fold, counts, k) {
     return h_flex()
       .id(`home-${id}-group-${idOf(name)}`)
       .w_full()
+      .mt(first ? 4 : 10)
       .px(10)
-      .pt(first ? 6 : 14)
-      .pb(2)
+      .h(26)
       .gap(8)
       .items_center()
+      .rounded(RADIUS.md)
+      .cursor_pointer()
+      .hover((st) => st.bg(k.selected))
+      .tooltip(fold ? "Unfold" : "Fold  z")
+      .on_click((_e, cx) => this.toggleFold(cx, id, name))
+      .child(div().w(12).flex_none().text_size(TEXT.xs).text_color(k.mutedFg).child(fold ? "▸" : "▾"))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).font_medium().text_color(k.mutedFg).child(name))
-      .child(Mono(n, { size: TEXT.xs }));
+      .children(fold ? counts.map((c) => h_flex().gap(4).items_center().child(Mono(c.glyph, { size: TEXT.xs, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.xs, color: this.color(c.tone, k) }))) : [Mono(n, { size: TEXT.xs })]);
   }
 
   /** A count's tooltip, in words. */

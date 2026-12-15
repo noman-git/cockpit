@@ -205,3 +205,13 @@ export const agentGroup = (line) => line.row?.agent?.space_name || line.row?.spa
 
 /** A PR or review line's group: its repo. */
 export const prGroup = (line) => line.repo || line.pr?.repo || "";
+
+/** A folded group's heading counts: the agents' tones, the PRs' tones, or the reviews asked of me. */
+export function groupCounts(lines, kind) {
+  if (kind === "agent") return agentCounts(lines);
+  if (kind === "review") return lines.length ? [{ tone: TONE.need, glyph: "?", n: lines.length }] : [];
+  return prCounts(lines);
+}
+
+/** The key a folded group is kept under: its section and its name. */
+export const foldKey = (section, group) => `${section}:${group}`;

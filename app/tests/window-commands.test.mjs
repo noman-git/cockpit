@@ -279,6 +279,30 @@ test("Home's PRs sit under their repo, the most urgent repo first, and j moves t
   assert.equal(h.sel, prs[2].key, "from the last web PR to the first api one");
 });
 
+test("a folded group's lines leave Home's list: z folds the picked line's group, the pick moves on, j skips it, the fold is kept", async () => {
+  const { mod, shared } = await fixture({ shown: "home" });
+  const h = home(mod, []);
+  const pr = (repo, number, over = {}) => ({ repo, number, title: `PR ${number}`, url: `https://github.com/acme/${repo}/pull/${number}`, branch: `b${number}`, base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false, ...over });
+  h.home = { prs: [pr("web", 841, { ci: "FAILURE", failed: ["lint"] }), pr("web", 838), pr("api", 2190, { review: null }), pr("shop", 77, { review: null })] };
+  const { cx } = context();
+  const keys = () => plain(h.flat(h.columns(h.cards())).map((c) => c.key));
+  const [web841, web838, api, shop] = h.columns(h.cards()).prs.map((c) => c.key);
+  h.sel = h.chosen = web838;
+  h.open = web841;
+  h.key({ keystroke: "z" }, cx);
+  assert.deepEqual(plain(shared["cockpit.home.folded"]), ["prs:web"], "kept where the pins are kept");
+  assert.deepEqual(keys(), [api, shop], "web's lines leave the list");
+  assert.equal(h.sel, api, "the pick moves to the next line that shows");
+  assert.equal(h.open, null, "the line open in the folded group closes");
+  h.key({ keystroke: "k" }, cx);
+  assert.equal(h.sel, api, "k does not go into the folded group");
+  h.toggleFold(cx, "prs", "web");
+  assert.deepEqual(keys(), [web841, web838, api, shop], "a second fold brings it back");
+  h.home = { prs: [pr("web", 841)] };
+  shared["cockpit.home.folded"] = ["prs:web"];
+  assert.equal(h.flat(h.columns(h.cards())).length, 1, "a column of one group has no heading, so nothing folds there");
+});
+
 test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {
   const { mod, requests, urls, calls } = await fixture({ shown: "home" });
   const h = home(mod, [t3]);
