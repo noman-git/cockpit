@@ -342,6 +342,24 @@ test("a repo hides from Home only from a menu's item, never from a bare window c
   assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:api"]);
 });
 
+test("the hidden count's menu shows one repo again or all of them, only with its key", async () => {
+  const { mod, shared } = await fixture({ shown: "home" });
+  const h = home(mod, []);
+  const { cx, settled } = context();
+  shared["cockpit.home.hidden"] = ["prs:api", "prs:web", "reviews:api"];
+  h.command("home:unhide:prs:*", cx);
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:api", "prs:web", "reviews:api"], "a bare command shows nothing");
+  send(mod, h, mod.keyed("home:unhide:prs:api"), cx);
+  await settled();
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:web", "reviews:api"]);
+  send(mod, h, mod.keyed("home:unhide:prs:api"), cx);
+  await settled();
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:web", "reviews:api"], "showing one that is not hidden hides nothing");
+  send(mod, h, mod.keyed("home:unhide:prs:*"), cx);
+  await settled();
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["reviews:api"], "Show all clears its own section only");
+});
+
 test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {
   const { mod, requests, urls, calls } = await fixture({ shown: "home" });
   const h = home(mod, [t3]);
@@ -833,7 +851,7 @@ const SHAPES = {
   "home:recap:*": ["home:recap:a:t3", "act"], "home:queue:*": ["home:queue:a:t3", "act"], "home:snooze:*": ["home:snooze:a:t3", "act"],
   "home:dismiss:*": ["home:dismiss:a:t3", "act"], "home:restore:*": ["home:restore:a:t3", "act"],
   "agents|dismiss|*|": ["agents|dismiss|app:t3|", "act"], "agents|restore|*|": ["agents|restore|app:t3|", "act"],
-  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"], "home:hide:*:*": ["home:hide:prs:api", "act"], "home:fold:*:*": ["home:fold:prs:api", "act"],
+  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"], "home:hide:*:*": ["home:hide:prs:api", "act"], "home:unhide:*:*": ["home:unhide:prs:*", "act"], "home:fold:*:*": ["home:fold:prs:api", "act"],
   "inbox:act:*": ["inbox:act:0", "act"], "inbox:pick": ["inbox:pick", "act"], "inbox:alike": ["inbox:alike", "act"], "inbox:fold": ["inbox:fold", "nav"],
   "inbox:state:*:*": ["inbox:state:ENG-7:Done", "act"],
   "mail:*:*": ["mail:reply:m1", "act"], "meetings:*:*": ["meetings:prepare:e1", "act"], "meetings:golist:*": ["meetings:golist:e1", "nav"],

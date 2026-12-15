@@ -293,8 +293,8 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   counts per tone. With more than one group, the agents sit under their Herdr space (else their folder) and the PRs
   and reviews under their repo, the group with the most urgent line first; a click on a group's heading or `z` on one of its lines folds it
   (kept in shared `cockpit.home.folded`, its colored counts on the heading), and a click unfolds it. A heading's or a line's
-  right-click menu hides its repo or space from that section (shared `cockpit.home.hidden`); a line under the section
-  names what is hidden, a click on a name brings it back and "show" brings all back. A click or `⏎` opens one line's details under it and closes the one open: an agent's question with
+  right-click menu hides its repo or space from that section (shared `cockpit.home.hidden`); the section header shows
+  only how many are hidden (`2 hidden`), and a click on it opens a menu that names them, each to show again, and Show all. A click or `⏎` opens one line's details under it and closes the one open: an agent's question with
   its choices and Reply, a PR's failed check and log line (`failed_tests`, `ci_log`), its reviewers and threads
   (`pr_merge`, `review_threads`) with Send to agent (`fix_ci`, else `address_review`), Start agent, Rerun failed,
   Merge… and Open on GitHub. The hovered line offers its one action (Merge, Send to agent, Start agent, Review with an

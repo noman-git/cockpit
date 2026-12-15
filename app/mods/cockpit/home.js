@@ -448,11 +448,13 @@ export default class Home {
   menuAction(action, key, cx, person = false) {
     if (action === "unasked") return this.confirmedUnasked(key, cx);
     // A group's own items name it as `section:name`; only the menu's key (the person) folds or hides it.
-    if (action === "fold" || action === "hide") {
+    if (action === "fold" || action === "hide" || action === "unhide") {
       const at = key.indexOf(":");
       const [section, group] = [key.slice(0, at), key.slice(at + 1)];
       if (!person || at < 0 || !["agents", "prs", "reviews"].includes(section) || !group) return;
-      return action === "fold" ? this.toggleFold(cx, section, group) : this.toggleHide(cx, section, group);
+      if (action === "fold") return this.toggleFold(cx, section, group);
+      if (action === "unhide") return group === "*" ? this.showAllIn(cx, section) : this.hiddenIn(section).includes(group) && this.toggleHide(cx, section, group);
+      return this.toggleHide(cx, section, group);
     }
     const card = this.cards().find((c) => c.key === key);
     if (!card) return;
@@ -787,36 +789,36 @@ export default class Home {
           .border_b_1()
           .border_color(k.border)
           .child(div().flex_1().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(title.toUpperCase()))
-          .children(counts.map((c) => h_flex().id(`home-${id}-count-${c.tone}`).gap(4).items_center().tooltip(this.countWord(id, c)).child(Mono(c.glyph, { size: TEXT.sm, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.sm, color: this.color(c.tone, k) })))),
+          .children(counts.map((c) => h_flex().id(`home-${id}-count-${c.tone}`).gap(4).items_center().tooltip(this.countWord(id, c)).child(Mono(c.glyph, { size: TEXT.sm, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.sm, color: this.color(c.tone, k) }))))
+          .when(this.hiddenIn(id).length > 0, (e) => e.child(this.hiddenCount(id, k))),
       )
       .when(!cards.length && Boolean(empty), (e) => e.child(div().px(10).py(10).text_size(TEXT.sm).text_color(k.mutedFg).child(empty)))
       .children(rows)
-      .when(this.hiddenIn(id).length > 0, (e) => e.child(this.hiddenLine(id, k)));
+;
   }
 
-  /** Under a section, what is hidden from it: a click on a name brings that one back, "show" brings all back. */
-  hiddenLine(id, k) {
+  /**
+   * How many repos or spaces are hidden from a section, in its header with no names; a click opens a menu that names
+   * them, each to show again, and Show all.
+   */
+  hiddenCount(id, k) {
     const names = this.hiddenIn(id);
-    const link = (key, label, onClick) =>
-      div()
-        .id(`home-${id}-hidden-${idOf(key)}`)
-        .text_size(TEXT.sm)
-        .text_color(k.mutedFg)
-        .cursor_pointer()
-        .hover((st) => st.text_color(k.foreground))
-        .on_click((_e, cx) => onClick(cx))
-        .child(label);
-    return h_flex()
-      .w_full()
-      .px(10)
-      .pt(10)
-      .gap(6)
-      .flex_wrap()
-      .items_center()
-      .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Hidden:"))
-      .children(names.map((n, i) => link(n, i < names.length - 1 ? `${n},` : n, (cx) => this.toggleHide(cx, id, n)).tooltip(`Show ${n} again`)))
-      .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("·"))
-      .child(link("all", "show", (cx) => this.showAllIn(cx, id)).tooltip("Show every hidden one again"));
+    return div()
+      .id(`home-${id}-hidden`)
+      .px(6)
+      .rounded(RADIUS.sm)
+      .cursor_pointer()
+      .hover((st) => st.bg(k.selected))
+      .tooltip("Hidden from Home: click to show again")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        openMenu([
+          ...names.map((n) => ({ label: `Show ${n} again`, icon: "eye", command: `home:unhide:${id}:${n}` })),
+          names.length > 1 && "separator",
+          names.length > 1 && { label: "Show all", icon: "eye", command: `home:unhide:${id}:*` },
+        ]);
+      })
+      .child(Mono(`${names.length} hidden`, { size: TEXT.xs }));
   }
 
   /**
