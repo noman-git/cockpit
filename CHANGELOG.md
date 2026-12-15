@@ -5,6 +5,49 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.7 (2026-12-14)
+
+- Changed: off macOS, the Herdr window binds a PC keymap on Ctrl instead of the Windows (Super) key, and writes keys as a PC does (Ctrl+⇧+P); the new Keyboard setting (auto, mac, pc) picks it, and mac brings the old keys back (#181)
+- Fix: the editor, Git and go to file take Ctrl on a PC where a Mac takes ⌘ (#181)
+- Fix: builds no longer warn about two unused workspace dependencies (#183)
+- Fix: the routine model tests and the go to file timing test no longer fail on a busy or set-up machine (#182, #184)
+
+## 1.10.6 (2026-12-14)
+
+- New: diffs scroll sideways to read long lines, with a sideways swipe, Shift and the wheel, or Shift+H / Shift+L; line numbers and file headers stay in place (#178)
+- Fix: in a mid-width review panel, the footer's Clear, To and Submit buttons stay inside the panel (#179)
+
+## 1.10.5 (2026-12-13)
+
+- Fix: the inbox and CI load on large GitHub organizations: once GitHub cuts the one query off, each part is asked on its own (#175)
+- Fix: the sidebar keeps up with dozens of agents and spaces instead of showing "This view could not be re-rendered" (#166)
+- Fix: tickets refresh again when Claude Code saves a large connector answer to a file, on Windows too (#169, #175)
+- Fix: cockpit doctor keeps a session title with an arrow whole in its message (#170)
+- New: install.sh installs the Windows build from Git Bash (#172)
+- Fix: release files carry the app's themes, so cockpit doctor no longer warns about them (#171)
+
+## 1.10.4 (2026-12-10)
+
+- Changed: Cockpit Chat types and scrolls smoothly on long conversations, laying out only the messages near the screen
+- Fix: Earlier messages loads the next page every time it is clicked
+- Changed: Runbooks list the runbooks beside their steps with their ticket and title, and group the steps into now, next and done
+- Changed: a step's status is one word with its detail under the step; the details panel shows it whole, and notes render their code
+- Changed: a question's choices show their whole label and detail, and a form asking several questions says how many are left
+
+## 1.10.3 (2026-12-10)
+
+- Fix: the chat no longer shows "This view could not be re-rendered" on a conversation with a long line full of brackets (#162)
+- New: Start work picks the Claude Code account a session runs on, on a machine with several (#119)
+- Fix: on Windows, Files' Move to the Recycle Bin sends the file there instead of a hidden folder (#161)
+- Changed: the gallery cards are drawn, and the READMEs say what each mod gives you (#160)
+
+## 1.10.2 (2026-12-08)
+
+- Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
+- Fix: an agent that moved to another checkout keeps the path of its own transcript (#158)
+- Fix: past 60 review requests, the inbox leaves out the oldest instead of a set picked by relevance (#158)
+- Fix: Windows updates delete the folders they replace instead of leaving about 3 MB behind each time (#156)
+
 ## 1.10.1 (2026-12-07)
 
 - Fix: Home's agent cards show their CPU and memory chip (#154)
