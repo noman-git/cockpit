@@ -303,6 +303,45 @@ test("a folded group's lines leave Home's list: z folds the picked line's group,
   assert.equal(h.flat(h.columns(h.cards())).length, 1, "a column of one group has no heading, so nothing folds there");
 });
 
+test("a repo hidden from Home leaves its lines and counts, in its own section only, and comes back", async () => {
+  const { mod, shared } = await fixture({ shown: "home" });
+  const h = home(mod, []);
+  const pr = (repo, number, over = {}) => ({ repo, number, title: `PR ${number}`, url: `https://github.com/acme/${repo}/pull/${number}`, branch: `b${number}`, base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false, ...over });
+  h.home = { prs: [pr("api", 2198, { ci: "FAILURE", failed: ["lint"] }), pr("web", 838)], asked: [pr("api", 2204, { authorName: "Priya" })] };
+  const { cx } = context();
+  const groups = () => plain(h.flat(h.columns(h.cards())).map((c) => `${c.kind}:${c.group}`));
+  h.open = h.columns(h.cards()).prs.find((c) => c.group === "api").key;
+  h.toggleHide(cx, "prs", "api");
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:api"], "kept across restarts, as the folds are");
+  assert.deepEqual(groups(), ["pr:web", "review:api"], "api leaves My pull requests only");
+  assert.equal(h.open, null, "its open line closes");
+  assert.deepEqual(plain(h.hiddenIn("prs")), ["api"]);
+  assert.match(h.toasts.msgs.at(-1), /Hid api from Home/);
+  h.toggleHide(cx, "reviews", "api");
+  assert.deepEqual(groups(), ["pr:web"]);
+  h.showAllIn(cx, "reviews");
+  assert.deepEqual(groups(), ["pr:web", "review:api"], "show brings a section's hidden ones back");
+  h.toggleHide(cx, "prs", "api");
+  assert.deepEqual(groups(), ["pr:api", "pr:web", "review:api"], "a second toggle brings it back");
+});
+
+test("a repo hides from Home only from a menu's item, never from a bare window command", async () => {
+  const { mod, shared, overlays } = await fixture({ shown: "home" });
+  const h = home(mod, []);
+  h.home = { prs: [{ repo: "api", number: 9, title: "Quota per plan", url: PR, branch: "feat", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false }] };
+  const { cx, settled } = context();
+  h.command("home:hide:prs:api", cx);
+  h.command("home:fold:prs:api", cx);
+  assert.equal(shared["cockpit.home.hidden"] ?? null, null, "a bare command hides nothing");
+  assert.equal(shared["cockpit.home.folded"] ?? null, null, "nor folds");
+  h.menu(h.columns(h.cards()).prs[0]);
+  const item = overlays.at(-1).props.items.find((i) => i?.label === "Hide api from Home");
+  assert.ok(item, "a line's menu offers to hide its repo, even with no heading drawn");
+  send(mod, h, item.command, cx);
+  await settled();
+  assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["prs:api"]);
+});
+
 test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {
   const { mod, requests, urls, calls } = await fixture({ shown: "home" });
   const h = home(mod, [t3]);
@@ -794,7 +833,7 @@ const SHAPES = {
   "home:recap:*": ["home:recap:a:t3", "act"], "home:queue:*": ["home:queue:a:t3", "act"], "home:snooze:*": ["home:snooze:a:t3", "act"],
   "home:dismiss:*": ["home:dismiss:a:t3", "act"], "home:restore:*": ["home:restore:a:t3", "act"],
   "agents|dismiss|*|": ["agents|dismiss|app:t3|", "act"], "agents|restore|*|": ["agents|restore|app:t3|", "act"],
-  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"],
+  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"], "home:hide:*:*": ["home:hide:prs:api", "act"], "home:fold:*:*": ["home:fold:prs:api", "act"],
   "inbox:act:*": ["inbox:act:0", "act"], "inbox:pick": ["inbox:pick", "act"], "inbox:alike": ["inbox:alike", "act"], "inbox:fold": ["inbox:fold", "nav"],
   "inbox:state:*:*": ["inbox:state:ENG-7:Done", "act"],
   "mail:*:*": ["mail:reply:m1", "act"], "meetings:*:*": ["meetings:prepare:e1", "act"], "meetings:golist:*": ["meetings:golist:e1", "nav"],
@@ -945,7 +984,7 @@ function effects(f, since) {
   out.push(...f.requests.slice(since.requests).map((r) => `request ${r.app} ${r.action}`));
   out.push(...f.clis.slice(since.clis).filter((a) => !(a[0] === "focus" && a.length === 2 && !/^(herdr-app:)?act:/.test(a[1]) && a[1] !== "update")).map((a) => `cockpit ${a.join(" ")}`));
   out.push(...f.calls.slice(since.calls).filter(([name]) => !NAV_RUNS.has(name) && !(name.startsWith("cockpit.") && !/~[0-9a-f]{32}$/.test(name))).map(([name]) => `run ${name}`));
-  out.push(...f.sets.slice(since.sets).filter((k) => k === "review.to" || k === "cockpit.queue.for").map((k) => `shared ${k}`));
+  out.push(...f.sets.slice(since.sets).filter((k) => ["review.to", "cockpit.queue.for", "cockpit.home.hidden", "cockpit.home.folded"].includes(k)).map((k) => `shared ${k}`));
   return out;
 }
 const mark = (f) => ({ effects: f.effects.length, acts: f.acts.length, requests: f.requests.length, clis: f.clis.length, calls: f.calls.length, sets: f.sets.length });

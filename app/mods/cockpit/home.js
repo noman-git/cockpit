@@ -34,6 +34,9 @@ const STACK_BELOW = 1100;
 /** Where Home keeps the folded groups (`section:name`), shared and kept across restarts as the pins are. */
 const FOLDED_KEY = "cockpit.home.folded";
 
+/** Where Home keeps the repos and spaces hidden from it (`section:name`), shared and kept across restarts. */
+const HIDDEN_KEY = "cockpit.home.hidden";
+
 /** The section a card belongs to. */
 const sectionOf = (card) => (card.kind === "agent" ? "agents" : card.kind === "pr" ? "prs" : "reviews");
 
@@ -148,11 +151,12 @@ export default class Home {
     // Each list in the order Home draws it: under its groups, the most urgent group first.
     const grouped = (list, nameOf) => groupLines(list, nameOf).flatMap((g) => g.lines.map((line) => ({ line, group: g.name })));
     const onBranch = (l) => agents.find((a) => (a.pr?.url && a.pr.url === l.url) || (a.branch && a.branch === l.branch && (a.repo ?? "") === (l.repo ?? ""))) ?? null;
+    const hidden = new Set(this.hiddenGroups());
     return [
       ...grouped(lines, agentGroup).map(({ line, group }) => ({ kind: "agent", key: `a:${line.row.agent.address}`, group, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) })),
       ...grouped(prs, prGroup).map(({ line, group }) => ({ kind: "pr", key: `p:${line.key}`, group, line, pr: line.pr, agent: onBranch(line), ready: line.tone === TONE.ok })),
       ...grouped(reviewLines(this.home?.asked ?? []), prGroup).map(({ line, group }) => ({ kind: "review", key: `r:${line.key}`, group, line, pr: line.pr, agent: null })),
-    ];
+    ].filter((c) => !hidden.has(foldKey(sectionOf(c), c.group)));
   }
 
   /**
@@ -170,6 +174,38 @@ export default class Home {
   /** Every line top to bottom that shows: the agents, then my PRs, then the reviews, the folded groups left out. */
   flat(cols) {
     return [...cols.agents, ...cols.prs, ...cols.reviews].filter((c) => !this.hidden(c, cols));
+  }
+
+  /** The repos and spaces hidden from Home, as `section:name`. */
+  hiddenGroups() {
+    const live = shared(HIDDEN_KEY);
+    return Array.isArray(live) ? live : [];
+  }
+
+  /** The names hidden in one section, in the order they were hidden. */
+  hiddenIn(section) {
+    return this.hiddenGroups()
+      .filter((k) => k.startsWith(`${section}:`))
+      .map((k) => k.slice(section.length + 1));
+  }
+
+  /** Hides a repo or space from a section of Home, or brings it back; hiding closes its open line. */
+  toggleHide(cx, section, group) {
+    const key = foldKey(section, group);
+    const hiding = !this.hiddenGroups().includes(key);
+    if (hiding && this.open) {
+      const open = this.cards().find((c) => c.key === this.open);
+      if (open && sectionOf(open) === section && open.group === group) this.open = null;
+    }
+    setShared(HIDDEN_KEY, hiding ? [...this.hiddenGroups(), key] : this.hiddenGroups().filter((k) => k !== key));
+    if (hiding) this.toasts.push(cx, `Hid ${group} from Home`, { kind: "success", action: { label: "Undo", onClick: (_e, cx) => this.toggleHide(cx, section, group) } });
+    cx.notify();
+  }
+
+  /** Brings back every repo or space hidden from a section. */
+  showAllIn(cx, section) {
+    setShared(HIDDEN_KEY, this.hiddenGroups().filter((k) => !k.startsWith(`${section}:`)));
+    cx.notify();
   }
 
   /** The folded groups, as `section:name`. */
@@ -398,6 +434,8 @@ export default class Home {
       a && { label: "Fork to a new tab", icon: "git-fork", command: `home:fork:${id}` },
       pr?.url && { label: "Open on GitHub", icon: "git-pull-request", kbd: "o", command: `home:pr:${id}` },
       card.ready && pr?.url && { label: "Merge…", icon: "git-merge", kbd: "m", command: `home:merge:${id}` },
+      card.group && "separator",
+      card.group && { label: `Hide ${card.group} from Home`, icon: "eye-off", command: `home:hide:${sectionOf(card)}:${card.group}` },
       a && card.stage === "done" && "separator",
       a && card.stage === "done" && { label: "Archive", icon: "archive", kbd: "a", command: `home:archive:${id}` },
     ]);
@@ -409,6 +447,13 @@ export default class Home {
    */
   menuAction(action, key, cx, person = false) {
     if (action === "unasked") return this.confirmedUnasked(key, cx);
+    // A group's own items name it as `section:name`; only the menu's key (the person) folds or hides it.
+    if (action === "fold" || action === "hide") {
+      const at = key.indexOf(":");
+      const [section, group] = [key.slice(0, at), key.slice(at + 1)];
+      if (!person || at < 0 || !["agents", "prs", "reviews"].includes(section) || !group) return;
+      return action === "fold" ? this.toggleFold(cx, section, group) : this.toggleHide(cx, section, group);
+    }
     const card = this.cards().find((c) => c.key === key);
     if (!card) return;
     if (!person) {
@@ -709,7 +754,7 @@ export default class Home {
   columnsEl(cols, stacked, k, cx) {
     const agents = this.section("agents", "Agents", agentCounts(cols.agents.map((c) => c.line)), cols.agents, "No agents running", k, cx);
     const prs = this.section("prs", "My pull requests", prCounts(cols.prs.map((c) => c.line)), cols.prs, "No open pull requests", k, cx);
-    const right = v_flex().flex_1().min_w(0).gap(28).child(prs).when(cols.reviews.length > 0, (e) => e.child(this.section("reviews", "Reviews for you", [{ tone: TONE.need, glyph: "?", n: cols.reviews.length }], cols.reviews, "", k, cx)));
+    const right = v_flex().flex_1().min_w(0).gap(28).child(prs).when(cols.reviews.length > 0 || this.hiddenIn("reviews").length > 0, (e) => e.child(this.section("reviews", "Reviews for you", cols.reviews.length ? [{ tone: TONE.need, glyph: "?", n: cols.reviews.length }] : [], cols.reviews, "Every review is hidden", k, cx)));
     return (stacked ? v_flex().gap(28) : h_flex().items_start().gap(48)).w_full().child(v_flex().flex_1().min_w(0).child(agents)).child(right);
   }
 
@@ -745,7 +790,33 @@ export default class Home {
           .children(counts.map((c) => h_flex().id(`home-${id}-count-${c.tone}`).gap(4).items_center().tooltip(this.countWord(id, c)).child(Mono(c.glyph, { size: TEXT.sm, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.sm, color: this.color(c.tone, k) })))),
       )
       .when(!cards.length && Boolean(empty), (e) => e.child(div().px(10).py(10).text_size(TEXT.sm).text_color(k.mutedFg).child(empty)))
-      .children(rows);
+      .children(rows)
+      .when(this.hiddenIn(id).length > 0, (e) => e.child(this.hiddenLine(id, k)));
+  }
+
+  /** Under a section, what is hidden from it: a click on a name brings that one back, "show" brings all back. */
+  hiddenLine(id, k) {
+    const names = this.hiddenIn(id);
+    const link = (key, label, onClick) =>
+      div()
+        .id(`home-${id}-hidden-${idOf(key)}`)
+        .text_size(TEXT.sm)
+        .text_color(k.mutedFg)
+        .cursor_pointer()
+        .hover((st) => st.text_color(k.foreground))
+        .on_click((_e, cx) => onClick(cx))
+        .child(label);
+    return h_flex()
+      .w_full()
+      .px(10)
+      .pt(10)
+      .gap(6)
+      .flex_wrap()
+      .items_center()
+      .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Hidden:"))
+      .children(names.map((n, i) => link(n, i < names.length - 1 ? `${n},` : n, (cx) => this.toggleHide(cx, id, n)).tooltip(`Show ${n} again`)))
+      .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("·"))
+      .child(link("all", "show", (cx) => this.showAllIn(cx, id)).tooltip("Show every hidden one again"));
   }
 
   /**
@@ -766,6 +837,13 @@ export default class Home {
       .hover((st) => st.bg(k.selected))
       .tooltip(fold ? "Unfold" : "Fold  z")
       .on_click((_e, cx) => this.toggleFold(cx, id, name))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        openMenu([
+          { label: fold ? "Unfold" : "Fold", icon: fold ? "chevrons-up-down" : "chevrons-down-up", kbd: fold ? undefined : "z", command: `home:fold:${id}:${name}` },
+          { label: `Hide ${name} from Home`, icon: "eye-off", command: `home:hide:${id}:${name}` },
+        ]);
+      })
       .child(div().w(12).flex_none().text_size(TEXT.xs).text_color(k.mutedFg).child(fold ? "▸" : "▾"))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).font_medium().text_color(k.mutedFg).child(name))
       .children(fold ? counts.map((c) => h_flex().gap(4).items_center().child(Mono(c.glyph, { size: TEXT.xs, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.xs, color: this.color(c.tone, k) }))) : [Mono(n, { size: TEXT.xs })]);
