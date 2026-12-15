@@ -1,10 +1,11 @@
-// The bell at the top right of the cockpit layout: what I have not seen. Its count is the agents waiting for me and the
-// GitHub events of my PRs and reviews I have not seen yet (the hub's event log, words from belllines.js); it breathes
-// while an agent waits. A click goes to the agent that has waited longest, else opens the newest event on Home; resting
-// the pointer lists both, one line each; Mark all seen clears the events. A new event also shows as a toast.
+// The bell at the top right of the cockpit layout: what I have not seen. Its count is the agents that ask me something
+// (a question or an approval) or failed, and the GitHub events of my PRs and reviews I have not seen yet (the hub's
+// event log, words from belllines.js); it breathes while an agent asks. A click opens the list, one line each, and a
+// second click closes it; Mark all seen clears the events. A new event also shows as a toast. A finished agent is no
+// news here: its row carries an unread dot in the sidebar and on Home.
 
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { notify, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
@@ -13,7 +14,7 @@ import { keyFor, keyText } from "./commands.js";
 import { show } from "./screens.js";
 import { prsOf } from "./homelines.js";
 import { arrived, eventKey, eventLine, unseen } from "./belllines.js";
-import { tokens, TEXT, RADIUS, alpha, Icon, HoverCard, Mono, CornerCount, Button, dur, openMenu } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Mono, CornerCount, Button, dur, openMenu } from "./ui.js";
 import { take } from "./person.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
@@ -36,6 +37,7 @@ export default class Bell {
     this.rows = null;
     this.home = null;
     this.events = [];
+    this.listOpen = false;
     this.now = Date.now();
     // Events from before this copy started are listed, never toasted.
     this.toastedTo = Date.now();
@@ -102,9 +104,10 @@ export default class Bell {
     return unseen(this.events, this.seenAt(), this.read()).map((e) => eventLine(e, titles));
   }
 
+  /** The agents that ask me something or failed, the longest waiting first; a PR to fix is a GitHub line, not an agent. */
   waiting() {
     return fleet(this.rows, this.home)
-      .filter((a) => a.stage === "needs")
+      .filter((a) => a.stage === "needs" && a.hubStage !== "fixing")
       .sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   }
 
@@ -119,6 +122,7 @@ export default class Bell {
   open(line, cx) {
     setShared(READ_KEY, [...this.read().filter((k) => Number(k.split(":")[0]) > this.seenAt()), line.key]);
     setShared(FOCUS_KEY, { url: line.url, at: Date.now() });
+    this.listOpen = false;
     show("home");
     cx?.notify();
   }
@@ -137,7 +141,6 @@ export default class Bell {
     const k = tokens();
     const list = this.waiting();
     const news = this.news();
-    const done = fleet(this.rows, this.home).filter((a) => a.status === "done").length;
     const n = list.length + news.length;
     const nextKey = keyFor("cockpit.next-waiting");
     const tint = list.length ? k.blocked : news.length ? k.info : k.mutedFg;
@@ -150,20 +153,19 @@ export default class Bell {
       .rounded(RADIUS.md)
       .cursor_pointer()
       .text_color(tint)
+      .when(this.listOpen, (s) => s.bg(k.accent))
       .hover((s) => s.bg(k.accent).text_color(n ? tint : k.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        if (list[0]) goToAgent(list[0]);
-        else if (news[0]) this.open(news[0], cx);
-        else show("home");
-      })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         if (list.length) openMenu(list.map((a) => ({ label: `${a.title}${a.since ? ` · ${dur(this.now - a.since)}` : ""}`, icon: "hand", command: `bell:${a.address}` })), { width: 300 });
       })
       .child(Icon(n ? "bell-dot" : "bell", { size: 17 }))
-      .when(n > 0, (e) => e.child(CornerCount(n, { id: "bell-count", top: 2, right: 1 }).when(list.length > 0, (c) => c.loop("opacity", { from: 0.7, to: 1, period: 1400 }))))
-      .when(n === 0 && done > 0, (e) => e.child(div().absolute().top(6).right(6).size(6).rounded(3).bg(k.done)));
+      .when(n > 0, (e) => e.child(CornerCount(n, { id: "bell-count", top: 2, right: 1 }).when(list.length > 0, (c) => c.loop("opacity", { from: 0.7, to: 1, period: 1400 }))));
+    const go = (a) => (cx) => {
+      this.listOpen = false;
+      goToAgent(a);
+      cx.notify();
+    };
     const head = (title, count) => h_flex().gap(8).items_center().child(div().flex_1().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(title.toUpperCase())).child(Mono(count, { size: TEXT.xs }));
     const line = (id, glyph, tone, title, word, ago, onClick) =>
       h_flex()
@@ -185,10 +187,13 @@ export default class Bell {
       .when(n === 0, (e) =>
         e
           .child(div().text_size(TEXT.sm).font_semibold().child("Nothing new"))
-          .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child(done ? `${done} agent${done === 1 ? "" : "s"} finished while you were away.` : "Questions and GitHub updates show up here.")),
+          .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Questions, approvals, failed agents and GitHub updates show up here.")),
       )
       .when(list.length > 0, (e) =>
-        e.child(head("Agents waiting", list.length)).children(list.slice(0, 5).map((a) => line(`bell-row-${a.address}`, "●", "need", a.question?.text || a.waits?.text || a.title, a.title === (a.question?.text || a.waits?.text) ? "" : "asks", a.since ? dur(this.now - a.since) : "", () => goToAgent(a)))),
+        e.child(head("Agents", list.length)).children(list.slice(0, 5).map((a) => {
+          const failed = a.hubStage === "failed" || a.status === "failed";
+          return line(`bell-row-${a.address}`, failed ? "✕" : "●", failed ? "fail" : "need", failed ? a.title : a.question?.text || a.waits?.text || a.title, failed ? "failed" : "asks", a.since ? dur(this.now - a.since) : "", go(a));
+        })),
       )
       .when(news.length > 0, (e) =>
         e
@@ -196,7 +201,16 @@ export default class Bell {
           .children(news.slice(0, 8).map((l) => line(`bell-news-${l.key.replace(/[^A-Za-z0-9_-]/g, "_")}`, l.glyph, l.tone, l.title, l.word, l.at ? dur(this.now - l.at) : "", (cx) => this.open(l, cx))))
           .child(h_flex().pt(2).child(div().flex_1()).child(Button("bell-seen", { label: "Mark all seen", variant: "ghost", size: "sm", onClick: (_e, cx) => this.markAllSeen(cx) }))),
       )
-      .when(list.length > 0 && Boolean(nextKey), (e) => e.child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(`click: the longest waiting · ${keyText(nextKey)}: next`)));
-    return h_flex().id("bell").size_full().items_center().justify_center().pr(8).child(HoverCard("bell-card", button, card, { width: 380, openDelay: 300 }));
+      .when(list.length > 0 && Boolean(nextKey), (e) => e.child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(`${keyText(nextKey)}: the next agent waiting`)));
+    const popover = Popover.new("bell-card")
+      .anchor("top_right")
+      .open(this.listOpen)
+      .on_open_change((open, cx) => {
+        this.listOpen = open;
+        cx.notify();
+      })
+      .trigger(button)
+      .content(v_flex().w(380).p(14).gap(8).rounded(RADIUS.lg).border_1().border_color(k.border).bg(k.popover).shadow_lg().text_size(TEXT.base).text_color(k.foreground).child(card));
+    return h_flex().id("bell").size_full().items_center().justify_center().pr(8).child(popover);
   }
 }

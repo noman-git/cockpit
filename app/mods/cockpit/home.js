@@ -919,6 +919,7 @@ export default class Home {
       })
       .child(div().w(14).flex_none().child(Mono(l.glyph, { size: TEXT.base, color: this.color(l.tone, k) })))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.base).text_color(k.foreground).child(l.title))
+      .when(card.kind === "agent" && Boolean(l.row?.unread), (e) => e.child(div().id(`home-unread-${idOf(key)}`).size(7).flex_none().rounded(4).bg(k.info).tooltip("Not opened since it finished")))
       .child(
         card.kind === "agent"
           ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(grouped && l.repo === card.group ? "" : l.repo)

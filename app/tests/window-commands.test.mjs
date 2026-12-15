@@ -361,6 +361,18 @@ test("the hidden count's menu shows one repo again or all of them, only with its
   assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["reviews:api"], "Show all clears its own section only");
 });
 
+test("the bell counts an agent that asks or failed, never one that finished or has a PR to fix; a line closes the list", async () => {
+  const { mod } = await fixture({ shown: "home" });
+  const bell = Object.create(mod.Bell.prototype);
+  const row = (terminal, status, stage) => ({ terminal, title: terminal, status, stage, since: 1000 });
+  Object.assign(bell, { rows: { agents: [row("asks", "blocked", "needs_you"), row("broke", "failed", "failed"), row("fin", "done", "done"), row("fix", "idle", "fixing"), row("busy", "working", "working")] }, home: null, events: [], now: Date.now(), listOpen: true });
+  const waiting = bell.waiting().map((a) => a.title).sort();
+  assert.deepEqual(plain(waiting), ["asks", "broke"]);
+  const { cx } = context();
+  bell.open({ key: "1:ci_failing:u", url: PR }, cx);
+  assert.equal(bell.listOpen, false, "opening a line closes the list");
+});
+
 test("the bell's GitHub line opens its PR on Home, unfolded, and leaves the list; Mark all seen empties it", async () => {
   const { mod, shared, calls } = await fixture({ shown: "home" });
   const bell = Object.create(mod.Bell.prototype);
