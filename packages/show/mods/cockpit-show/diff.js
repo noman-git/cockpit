@@ -8,6 +8,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input } from "gpui-base";
 import { theme, settings } from "herdr";
 import { tokens, alpha, TEXT, RADIUS, Icon, Button } from "./ui.js";
+import { fileMark } from "./reviewlines.js";
 
 const H = { file: 34, hunk: 24, line: 20, more: 26, gap: 8 };
 const mono = () => settings().font_family ?? "Menlo";
@@ -97,7 +98,8 @@ export class DiffView {
     this.files().forEach((file, f) => {
       if (this.only && !(file.hunks ?? []).some((h) => this.only.has(h.id))) return;
       out.push({ key: `f:${f}`, h: H.file, kind: "file", f });
-      if (this.folded.has(file.path)) return;
+      // A walkthrough step shows its hunks whatever the file's fold.
+      if (!this.only && this.folded.has(file.path)) return;
       if (file.binary) return out.push({ key: `b:${f}`, h: H.more, kind: "binary", f });
       if (held(file)) return out.push({ key: `g:${f}`, h: H.more + 8, kind: "large", f });
       const lines = file.lines;
@@ -139,7 +141,7 @@ export class DiffView {
     this.files().forEach((file, f) => {
       if (this.only && !(file.hunks ?? []).some((h) => this.only.has(h.id))) return;
       out.push({ f, l: null });
-      if (this.folded.has(file.path)) return;
+      if (!this.only && this.folded.has(file.path)) return;
       file.lines.forEach((ln, l) => ln[0] !== "@" && ln[0] !== "!" && this.visible(file, l) && out.push({ f, l }));
     });
     return out;
@@ -284,14 +286,15 @@ export class DiffView {
     const on = this.cursor?.f === r.f && this.cursor.l === null;
     const count = this.comments.filter((c) => c.path === file.path && !c.stale).length;
     const slash = file.path.lastIndexOf("/");
+    const mark = fileMark(file);
     return h_flex().h(H.file).px(10).gap(8).items_center().border_b_1().border_t_1().border_color(k.border).bg(on ? k.selected : k.muted).cursor_pointer()
       .child(Icon(folded ? "chevron-right" : "chevron-down", { size: 14, color: k.mutedFg }))
+      .child(div().w(12).flex_none().text_size(TEXT.sm).font_family(mono()).text_color(k[mark.tone] ?? k.mutedFg).child(mark.glyph))
       .child(h_flex().flex_1().min_w(0).text_size(TEXT.sm).font_family(mono())
         .when(Boolean(file.old_path), (e) => e.child(div().flex_none().text_color(k.mutedFg).child(`${file.old_path} → `)))
         .child(div().flex_none().text_color(k.mutedFg).child(slash >= 0 ? file.path.slice(0, slash + 1) : ""))
         .child(div().truncate().font_semibold().text_color(k.foreground).child(file.path.slice(slash + 1))))
       .when(Boolean(file.binary), (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.mutedFg).child("binary")))
-      .when(Boolean(file.old_path) && !file.added && !file.removed, (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.mutedFg).child("renamed")))
       .when(count > 0, (e) => e.child(h_flex().gap(4).items_center().text_size(TEXT.xs).text_color(k.ring).child(Icon("message-square", { size: 12 })).child(String(count))))
       .child(div().text_size(TEXT.xs).font_family(mono()).text_color(k.success).child(`+${file.added}`))
       .child(div().text_size(TEXT.xs).font_family(mono()).text_color(k.destructive).child(`−${file.removed}`));

@@ -15,6 +15,7 @@ import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, Tabs, Empty, Toa
 import { Pills } from "./pills.js";
 import { where } from "./projects.js";
 import { DiffView } from "./diff.js";
+import { filesSummary, newlyFolded } from "./reviewlines.js";
 import { CHOICES, SUBJECT, agentsIn, isRow, menuItems, nameOf, newAgentRequest, plainError, recipient, recipientLabel } from "./sendto.js";
 import { layoutName } from "./screens.js";
 import { MOD } from "./mod.js";
@@ -214,6 +215,7 @@ export default class Review {
             this.error = null;
             this.model = m;
             this.diff.set(m);
+            this.foldNew();
           }
           if (m?.walkthrough && this.model) this.model.walkthrough = m.walkthrough;
           // A walkthrough that finished over the same changes shows its step's hunks alone at once.
@@ -235,6 +237,18 @@ export default class Review {
       cx.notify();
       if (again) this.load(cx);
     });
+  }
+
+  /** Folds the files this diff shows for the first time, so each starts as one line; a lone file starts open. */
+  foldNew() {
+    const d = this.diff;
+    d.seen ??= new Set();
+    for (const path of newlyFolded(d.files(), d.seen)) d.folded.add(path);
+  }
+
+  /** Opens every file, or folds every file. */
+  foldEvery(fold) {
+    this.diff.folded = fold ? new Set(this.diff.files().map((f) => f.path)) : new Set();
   }
 
   setScope(scope, cx) {
@@ -559,7 +573,7 @@ export default class Review {
     else if (this.error) root = root.child(Empty({ icon: "alert", title: this.scope === "pr" ? "No pull request to show" : "Could not read the changes", description: this.error, action: Button("review-retry", { label: "Try again", variant: "outline", size: "sm", onClick: (_e, cx) => { this.next = 0; this.load(cx); } }) }));
     else if (!this.model) root = root.child(v_flex().flex_1().items_center().justify_center().gap(8).child(Spinner({ size: 18 })).child(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Reading the changes…")));
     else if (!this.diff.files().length) root = root.child(Empty({ icon: "circle-check", title: "Nothing changed", description: this.scope === "uncommitted" ? "The working tree is clean. Try Branch to see what the branch adds." : "No changes in this scope." }));
-    else root = root.child(this.mode === "walk" ? this.walkthrough(k, cx, narrow) : this.diff.render(cx, { narrow })).child(this.footer(k, narrow));
+    else root = root.child(this.mode === "walk" ? this.walkthrough(k, cx, narrow) : v_flex().flex_1().min_h(0).child(this.filesBar(k)).child(this.diff.render(cx, { narrow }))).child(this.footer(k, narrow));
     const toasts = this.toasts.render();
     return toasts ? root.child(toasts) : root;
   }
@@ -569,21 +583,10 @@ export default class Review {
     const about = m?.about ?? {};
     const name = m?.name ?? (this.repo ? this.repo.split(/[\\/]/).pop() : "Review");
     const facts = [
-      about.branch,
-      this.scope !== "uncommitted" && about.base ? `→ ${about.base}` : null,
+      this.scope !== "uncommitted" && about.base ? `against ${about.base}` : null,
       this.scope === "branch" && about.commits !== undefined ? `${about.commits} commit${about.commits === 1 ? "" : "s"}` : null,
       about.checked_out === false ? "not checked out" : null,
     ].filter(Boolean).join(" · ");
-    const top = h_flex().h(44).flex_none().px(12).gap(8).items_center()
-      .child(h_flex().size(24).flex_none().rounded(RADIUS.md).items_center().justify_center().bg(alpha(k.ring, 0.14)).child(Icon("git-compare", { size: 14, color: k.ring })))
-      .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(TEXT.base).font_semibold().child(name))
-        .child(div().truncate().text_size(TEXT.xs).text_color(k.mutedFg).child(facts || (this.repo ?? ""))))
-      .when(Boolean(m?.files?.length), (e) => e.child(h_flex().gap(6).items_center().text_size(TEXT.xs).font_family("JetBrains Mono")
-        .child(div().text_color(k.mutedFg).child(`${m.files.length} file${m.files.length === 1 ? "" : "s"}`))
-        .child(div().text_color(k.success).child(`+${m.added}`)).child(div().text_color(k.destructive).child(`−${m.removed}`))))
-      .when(Boolean(this.loading), (e) => e.child(Spinner({ size: 12, color: k.mutedFg })))
-      .child(Button("review-refresh", { icon: "refresh-cw", size: "icon-sm", variant: "ghost", tooltip: "Read again (r)", onClick: (_e, cx) => { this.next = 0; this.load(cx); } }));
     const repos = this.fixed ? [] : this.repos();
     const current = repos.find((r) => r.path === this.reviewed() || r.path === this.repo)?.path ?? this.repo;
     const pills = repos.length > 1
@@ -592,14 +595,39 @@ export default class Review {
     const pr = about.pr;
     const elsewhere = this.elsewhere();
     const branch = this.branch ?? about.branch;
-    const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-    const bar = h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b_1().border_color(k.border)
-      .child(Tabs("review-scope", { items: SCOPES.map((s, i) => ({ ...s, label: narrow && s.value === "uncommitted" ? "Local" : s.label, kbd: String(i + 1), muted: elsewhere && s.value === "uncommitted", tooltip: elsewhere && s.value === "uncommitted" ? `${branch} is not checked out` : undefined })), value: this.scope, onChange: (v, cx) => { this.setScope(v, cx); cx.notify(); } }))
-      .child(div().flex_1())
-      .when(Boolean(branch), (e) => e.child(Badge(cut(branch ?? "", narrow ? 16 : 28), elsewhere ? "warning" : "outline", { id: "review-branch", icon: "git-branch", tooltip: elsewhere ? `${branch} is not checked out · pick a branch (b)` : "Pick a branch to review (b)", onClick: () => this.openBranches() })))
+    const files = m?.files?.length ? m.files : null;
+    const tip = [narrow ? name : null, elsewhere ? `${branch} is not checked out` : null, facts || null, "Pick a branch to review (b)"].filter(Boolean).join(" · ");
+    // One row: the repository and branch (a click picks the branch), the scope, the PR, what changed, the walkthrough.
+    const top = h_flex().h(48).flex_none().px(12).gap(8).items_center()
+      .child(h_flex().id("review-branch").flex_1().min_w(96).h(28).px(8).gap(6).items_center().rounded(RADIUS.md).border_1().border_color(elsewhere ? k.warning : k.border).cursor_pointer()
+        .hover((st) => st.bg(k.accent))
+        .tooltip(tip)
+        .on_click(() => this.openBranches())
+        // A narrow panel keeps the branch, the more telling of the two; the tooltip names the repository.
+        .when(!narrow, (e) => e.child(div().flex_none().text_size(TEXT.sm).font_semibold().child(name)))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).font_family("JetBrains Mono").text_color(elsewhere ? k.warning : k.mutedFg).child(branch ?? ""))
+        .child(Icon("chevron-down", { size: 12, color: k.mutedFg })))
+      .child(Tabs("review-scope", { items: SCOPES.map((sc, i) => ({ ...sc, label: narrow && sc.value === "uncommitted" ? "Local" : sc.label, kbd: String(i + 1), muted: elsewhere && sc.value === "uncommitted", tooltip: elsewhere && sc.value === "uncommitted" ? `${branch} is not checked out` : undefined })), value: this.scope, onChange: (v, cx) => { this.setScope(v, cx); cx.notify(); } }))
       .when(Boolean(pr?.number) && !narrow, (e) => e.child(Badge(`#${pr.number}${pr.isDraft ? " draft" : ""}`, "outline", { id: "review-pr", icon: "git-pull-request", tooltip: pr.title, onClick: () => hub.openUrl(pr.url) })))
-      .child(Tabs("review-mode", { items: [{ value: "diff", label: narrow ? "" : "Diff", icon: "file-diff" }, { value: "walk", label: narrow ? "" : "Walkthrough", icon: "route" }], value: this.mode, onChange: (v, cx) => this.setMode(v, cx) }));
-    return v_flex().flex_none().border_b_1().border_color(k.border).child(top).when(Boolean(pills), (e) => e.child(pills)).child(bar);
+      .when(Boolean(files), (e) => e.child(h_flex().flex_none().gap(4).items_center().text_size(TEXT.xs).font_family("JetBrains Mono")
+        .child(div().text_color(k.success).child(`+${m.added}`)).child(div().text_color(k.destructive).child(`−${m.removed}`))))
+      .when(Boolean(this.loading), (e) => e.child(Spinner({ size: 12, color: k.mutedFg })))
+      .child(Button("review-walk", { icon: "route", size: "icon-sm", variant: this.mode === "walk" ? "secondary" : "ghost", tooltip: this.mode === "walk" ? "Back to the diff (w)" : "Walkthrough (w)", onClick: (_e, cx) => this.setMode(this.mode === "walk" ? "diff" : "walk", cx) }))
+      // A narrow panel leaves Read again to its key, r.
+      .when(!narrow, (e) => e.child(Button("review-refresh", { icon: "refresh-cw", size: "icon-sm", variant: "ghost", tooltip: "Read again (r)", onClick: (_e, cx) => { this.next = 0; this.load(cx); } })));
+    return v_flex().flex_none().border_b_1().border_color(k.border).child(top).when(Boolean(pills), (e) => e.child(pills));
+  }
+
+  /** The row above the files: how many and the comments, then Open all and Fold all. */
+  filesBar(k) {
+    const files = this.diff.files();
+    const all = files.length > 0 && files.every((f) => this.diff.folded.has(f.path));
+    const none = files.every((f) => !this.diff.folded.has(f.path));
+    return h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b_1().border_color(k.border)
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.mutedFg).child(filesSummary(files, this.diff.comments)))
+      .when(files.length > 1, (e) => e
+        .child(Button("review-open-all", { label: "Open all", size: "sm", variant: "ghost", disabled: none, onClick: (_e, cx) => { this.foldEvery(false); cx.notify(); } }))
+        .child(Button("review-fold-all", { label: "Fold all", size: "sm", variant: "ghost", disabled: all, tooltip: "Fold or open every file (z)", onClick: (_e, cx) => { this.foldEvery(true); cx.notify(); } })));
   }
 
   footer(k, narrow) {
@@ -611,7 +639,7 @@ export default class Review {
     const cut = (text, m) => (text.length > m ? `${text.slice(0, m - 1)}…` : text);
     const short = to.kind === "gone" ? `${cut(to.name, max - 6)} (gone)` : cut(who, max);
     const none = to.kind === "new" && !agentsIn(this.rows, this.here()).length;
-    const hints = this.diff.composer ? [["⏎", "add"], ["esc", "cancel"]] : [["j/k", "line"], ["c", "comment"], ["e", "edit file"], ["s", "split"], ["w", "walkthrough"]];
+    const hints = this.diff.composer ? [["⏎", "add"], ["esc", "cancel"]] : [["j/k", "line"], ["c", "comment"], ["z", "fold"]];
     // Cockpit puts its keys on the buttons; Cockpit Chat keeps them in the tooltips alone.
     const chat = layoutName() === "cockpit-chat";
     const withKey = (text, key) => (chat ? `${text}  ${keysIn(key)}` : text);
@@ -637,7 +665,7 @@ export default class Review {
         onClick: () => this.openRecipients(),
       }))
       .child(Button("review-submit", {
-        label: to.kind === "new" ? (n ? `Start an agent · ${n}` : "Start an agent") : n ? `Submit review · ${n}` : "Submit review",
+        label: to.kind === "new" ? (n ? `Start an agent · ${n}` : "Start an agent") : n ? `Submit · ${n}` : "Submit",
         icon: to.kind === "new" ? "plus" : "send",
         size: "sm",
         kbd: chat || narrow ? undefined : "⇧S",

@@ -1873,12 +1873,18 @@ stretch of skips: it keeps the first skip's id).
 - **`review`** (`{app: "review"}`, or `{repo, terminal, scope}`): the followed agent's repo (the focused terminal's, or
   the one a view hands over with `followInReview(handle, cwd)`, kept in shared `review.subject`), scope Uncommitted |
   Branch (against `origin/HEAD`, main or master, from the merge base) | PR (`gh pr view` + `gh pr diff`, kept a minute).
-  The header names the repo and, when the chat shares several (`where().repos`, projects.js), a pill per repo
-  (`review-repo-<path>`, `Pills` from `pills.js`) picks the one reviewed until the focus moves to another agent; the
-  branch chip (`review-branch`, `b`) opens a menu of the branches to review there: the one checked out, the ones the
-  chat lists per repo (`branches`), the followed agent's PR's, the one shown. A branch that is not checked out shows
-  its commits (Branch, `git diff <merge base> <branch>`, no working tree) or its PR, the header says "not checked out"
-  and the Uncommitted tab is muted; picking Uncommitted forgets the branch.
+  The header is one row: the branch chip (`review-branch`, `b`: the repo and its branch, the branch alone in a narrow
+  panel, the base, commits and repo in its tooltip), the scope tabs, the PR, +a −d, the walkthrough (`review-walk`,
+  `w`) and Read again (`r`; a narrow panel leaves it to the key). When the chat shares several repos (`where().repos`,
+  projects.js), a pill per repo (`review-repo-<path>`, `Pills` from `pills.js`) under it picks the one reviewed until
+  the focus moves to another agent. The chip opens a menu of the branches to review there: the one checked out, the
+  ones the chat lists per repo (`branches`), the followed agent's PR's, the one shown. A branch that is not checked out
+  shows its commits (Branch, `git diff <merge base> <branch>`, no working tree) or its PR, the chip turns amber and
+  its tooltip says "not checked out", and the Uncommitted tab is muted; picking Uncommitted forgets the branch.
+  Under the header a row counts the files and comments with Open all and Fold all. Each file is one line (a mark from
+  `reviewlines.js`: M changed, A added, D deleted, R renamed, read from its first hunk header; its path, comments and
+  +a −d) and starts folded the first time the panel shows it, a lone file open; a fold is kept across reads, and a
+  walkthrough step shows its hunks whatever the fold. The footer: the keys (j/k, c, z), To, Submit · N.
   Hub view `review {repo, scope, branch, since, load, agents}` (polled every 3 s while shown; `branch` another branch than
   the one checked out, else omitted) gives the files, `about` (`branch` the one shown, `head` the one checked out,
   `checked_out`, `base`, `commits`, `pr`; an error answers `about: {branch, head, checked_out}` too, and `uncommitted` on

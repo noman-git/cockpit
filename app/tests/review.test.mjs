@@ -236,7 +236,7 @@ test("the review reads the changes again by itself once the hub is back, and the
   const answers = [model, new Error("the cockpit hub was stopped on purpose"), { same: true, hash: "h1" }];
   const { Review } = await reviewModule(answers);
   const r = Object.create(Review.prototype);
-  Object.assign(r, { repo: API, scope: "uncommitted", model: null, error: null, loading: false, next: 0, fresh: false, rows: [], loaded: new Set(), step: 0, diff: { whole: () => [], set() {} }, applyStep() {} });
+  Object.assign(r, { repo: API, scope: "uncommitted", model: null, error: null, loading: false, next: 0, fresh: false, rows: [], loaded: new Set(), step: 0, diff: { whole: () => [], set() {}, files: () => [], folded: new Set() }, applyStep() {} });
   const work = [];
   const cx = { spawn: (f) => work.push(f(cx)), notify() {} };
   const settle = async () => { while (work.length) await work.shift(); };
@@ -293,7 +293,10 @@ test("with several repositories the review draws a pill per repository and a chi
   const ids = d.ids(r.header(new Proxy({}, { get: () => "#888888" }), false));
   assert.ok(ids.includes(`review-repo-${API}`) && ids.includes("review-repo-/work/acme/web"), `a pill per repository: ${ids}`);
   assert.ok(ids.includes("review-branch"), "the branch chip");
-  assert.ok(d.flat(r.header(new Proxy({}, { get: () => "#888888" }), false)).includes("eng-412-quotas · → main · 2 commits"), "the header's facts");
+  const head = d.flat(r.header(new Proxy({}, { get: () => "#888888" }), false));
+  assert.ok(head.includes("api") && head.includes("eng-412-quotas"), "one row: the repository and its branch");
+  const tips = head.flatMap((e) => (e?.made ?? []).filter(([name]) => name === "tooltip").map(([, tip]) => tip));
+  assert.ok(tips.includes("against main · 2 commits · Pick a branch to review (b)"), `the facts in the branch's tooltip: ${tips}`);
   assert.deepEqual(JSON.parse(JSON.stringify(r.branches())), ["eng-412-quotas", "main"], "the branches to pick from: the head, then the repository's, each once");
   // One repository: no pills, still the chip.
   state.set("cockpit.panel.where", { cwd: API, repos: [{ path: API, name: "api" }] });
@@ -337,4 +340,21 @@ test("Windows review headings use the repository basename", async () => {
   const { Review } = await reviewModule([], { stubs: d.stubs });
   const r = copy(Review, String.raw`C:\acme\api`, { model: { scope: "uncommitted", files: [], about: {} } });
   assert.ok(d.flat(r.header(new Proxy({}, { get: () => "#888888" }), false)).includes("api"));
+});
+
+test("the review folds each file the first time it shows, a new one too, and Open all and Fold all set every file", async () => {
+  const { Review } = await reviewModule([]);
+  const r = Object.create(Review.prototype);
+  let files = [{ path: "src/quota/limits.ts" }, { path: "src/quota/store.ts" }];
+  r.diff = { files: () => files, folded: new Set() };
+  r.foldNew();
+  assert.deepEqual([...r.diff.folded].sort(), ["src/quota/limits.ts", "src/quota/store.ts"]);
+  r.diff.folded.delete("src/quota/limits.ts");
+  files = [...files, { path: "src/quota/config.ts" }];
+  r.foldNew();
+  assert.deepEqual([...r.diff.folded].sort(), ["src/quota/config.ts", "src/quota/store.ts"], "the opened file stays open, the new one folds");
+  r.foldEvery(false);
+  assert.equal(r.diff.folded.size, 0);
+  r.foldEvery(true);
+  assert.equal(r.diff.folded.size, 3);
 });
