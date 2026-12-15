@@ -176,3 +176,32 @@ export function prTallyWords(tally, asked = 0) {
   const words = { fail: "to fix", run: "CI running", wait: "waiting", ok: "ready to merge", draft: "drafts" };
   return [...tally.map((c) => `${c.n} ${words[c.tone]}`), asked ? `${asked} review${asked === 1 ? "" : "s"} for you` : null].filter(Boolean).join(" · ");
 }
+
+const URGENCY = [TONE.need, TONE.fail, TONE.run, TONE.wait, TONE.ok, TONE.done, TONE.draft];
+
+/** How urgent a line is: lower first. An agent line counts by its own tone or its PR's, whichever is more urgent. */
+function urgency(line) {
+  const at = (tone) => (URGENCY.includes(tone) ? URGENCY.indexOf(tone) : URGENCY.length);
+  return Math.min(at(line.tone), line.wordTone ? at(line.wordTone) : URGENCY.length);
+}
+
+/**
+ * The lines under one group per name (`nameOf(line)`, "other" when it gives none): the groups in the order of their
+ * most urgent line, then by name; the lines keep their order inside a group.
+ */
+export function groupLines(lines, nameOf) {
+  const groups = new Map();
+  for (const line of lines ?? []) {
+    const name = nameOf(line) || "other";
+    if (!groups.has(name)) groups.set(name, { name, lines: [] });
+    groups.get(name).lines.push(line);
+  }
+  const top = (g) => Math.min(...g.lines.map(urgency));
+  return [...groups.values()].sort((a, b) => top(a) - top(b) || a.name.localeCompare(b.name));
+}
+
+/** An agent line's group: its Herdr space, else its folder (the repo). */
+export const agentGroup = (line) => line.row?.agent?.space_name || line.row?.space?.name || line.repo || "";
+
+/** A PR or review line's group: its repo. */
+export const prGroup = (line) => line.repo || line.pr?.repo || "";

@@ -290,7 +290,8 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   each ending in its question or its branch's PR in the PR column's words; on the right my PRs (the view's `prs`, drafts
   too) and the reviews asked of me (`asked`). A PR's word is the first that holds: conflict, `<check> failed`, changes
   asked, CI running, draft, needs review, behind `<base>`, blocked by rules, ready to merge. Each header shows colored
-  counts per tone. A click or `⏎` opens one line's details under it and closes the one open: an agent's question with
+  counts per tone. With more than one group, the agents sit under their Herdr space (else their folder) and the PRs
+  and reviews under their repo, the group with the most urgent line first. A click or `⏎` opens one line's details under it and closes the one open: an agent's question with
   its choices and Reply, a PR's failed check and log line (`failed_tests`, `ci_log`), its reviewers and threads
   (`pr_merge`, `review_threads`) with Send to agent (`fix_ci`, else `address_review`), Start agent, Rerun failed,
   Merge… and Open on GitHub. The hovered line offers its one action (Merge, Send to agent, Start agent, Review with an

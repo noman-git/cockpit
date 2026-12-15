@@ -266,6 +266,19 @@ test("Home's line actions: Merge asks first, Send to agent hands the failure to 
   assert.equal(overlays.at(-1).props.source, ready.url, "Start work opens on the PR");
 });
 
+test("Home's PRs sit under their repo, the most urgent repo first, and j moves through them in that order", async () => {
+  const { mod } = await fixture({ shown: "home" });
+  const h = home(mod, []);
+  const pr = (repo, number, over = {}) => ({ repo, number, title: `PR ${number}`, url: `https://github.com/acme/${repo}/pull/${number}`, branch: `b${number}`, base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false, ...over });
+  h.home = { prs: [pr("web", 838), pr("api", 2190, { review: null }), pr("web", 841, { ci: "FAILURE", failed: ["lint"] })] };
+  const { cx } = context();
+  const prs = h.columns(h.cards()).prs;
+  assert.deepEqual(plain(prs.map((c) => [c.group, c.pr.number])), [["web", 841], ["web", 838], ["api", 2190]]);
+  h.sel = h.chosen = prs[1].key;
+  h.key({ keystroke: "j" }, cx);
+  assert.equal(h.sel, prs[2].key, "from the last web PR to the first api one");
+});
+
 test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {
   const { mod, requests, urls, calls } = await fixture({ shown: "home" });
   const h = home(mod, [t3]);

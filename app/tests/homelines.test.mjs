@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { TONE, agentCounts, agentLines, agentOn, hoverAction, prCounts, prLines, prStatus, prsOf, prTallyWords, reviewLines } from "../mods/cockpit/homelines.js";
+import { TONE, agentCounts, agentGroup, agentLines, agentOn, groupLines, hoverAction, prCounts, prGroup, prLines, prStatus, prsOf, prTallyWords, reviewLines } from "../mods/cockpit/homelines.js";
 
 const pr = (over) => ({ repo: "api", number: 1, title: "t", url: `https://github.com/acme/${over.repo ?? "api"}/pull/${over.number ?? 1}`, branch: "me/x", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false, running: false, ...over });
 
@@ -125,4 +125,44 @@ test("the status bar's tally reads as words", () => {
   const tally = prCounts(prLines([pr({ number: 1, ci: "FAILURE", failed: ["lint"] }), pr({ number: 2, ci: "FAILURE", failed: ["test"] }), pr({ number: 3 })]));
   assert.equal(prTallyWords(tally, 1), "2 to fix · 1 ready to merge · 1 review for you");
   assert.equal(prTallyWords([], 2), "2 reviews for you");
+});
+
+test("PRs group by repo: the group with the most urgent line first, the lines keep their order", () => {
+  const lines = prLines([
+    pr({ repo: "web", number: 838 }),
+    pr({ repo: "api", number: 2190, review: null }),
+    pr({ repo: "web", number: 841, merge: "DIRTY" }),
+    pr({ repo: "api", number: 2210, draft: true, review: null }),
+    pr({ repo: "shop", number: 77, running: true, review: null }),
+  ]);
+  const groups = groupLines(lines, prGroup);
+  assert.deepEqual(groups.map((g) => [g.name, g.lines.map((l) => l.pr.number)]), [
+    ["web", [841, 838]],
+    ["shop", [77]],
+    ["api", [2190, 2210]],
+  ]);
+});
+
+test("agents group by space, else by folder; a group that needs you comes first; ties go by name", () => {
+  const a = (terminal, status, space, repo, extra = {}) => ({ terminal, title: terminal, status, repo, since: 0, agent: { space_name: space }, ...extra });
+  const lines = agentLines([
+    a("t1", "done", "web", "web"),
+    a("t2", "working", "api", "api"),
+    a("t3", "blocked", "shop", "shop", { question: { text: "?" } }),
+    a("t4", "done", null, "infra"),
+    a("t5", "done", "api", "api"),
+  ]);
+  assert.deepEqual(groupLines(lines, agentGroup).map((g) => [g.name, g.lines.map((l) => l.key)]), [
+    ["shop", ["t3"]],
+    ["api", ["t2", "t5"]],
+    ["infra", ["t4"]],
+    ["web", ["t1"]],
+  ]);
+  assert.equal(agentGroup({}), "");
+  assert.deepEqual(groupLines([{ tone: TONE.ok }], () => "").map((g) => g.name), ["other"]);
+});
+
+test("a review groups by its PR's repo", () => {
+  const [line] = reviewLines([pr({ repo: "mobile", number: 512 })]);
+  assert.equal(prGroup(line), "mobile");
 });

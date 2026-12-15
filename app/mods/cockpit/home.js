@@ -17,7 +17,7 @@ import { keyFor, keyText, available } from "./commands.js";
 import { openStart } from "./start.js";
 import { take } from "./person.js";
 import { Started } from "./doctor.js";
-import { TONE, agentLines, prLines, prsOf, reviewLines, agentCounts, prCounts, hoverAction } from "./homelines.js";
+import { TONE, agentLines, prLines, prsOf, reviewLines, agentCounts, prCounts, hoverAction, groupLines, agentGroup, prGroup } from "./homelines.js";
 import { tokens, TEXT, RADIUS, alpha, Icon, Spinner, Button, TextField, Toaster, Flashes, AlertDialog, HubDown, openMenu, Mono, dur, Chip, Callout, ToneButton, Skeleton, installPanel } from "./ui.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
@@ -138,11 +138,13 @@ export default class Home {
     const agents = fleet(this.rows, this.home).filter((a) => a.stage !== "dismissed" && !(a.stage === "done" && !a.remote && settled.has(a.tab)));
     const prs = prLines(prsOf(this.home));
     const lines = agentLines(agents.map(rowOf), prs);
+    // Each list in the order Home draws it: under its groups, the most urgent group first.
+    const grouped = (list, nameOf) => groupLines(list, nameOf).flatMap((g) => g.lines.map((line) => ({ line, group: g.name })));
     const onBranch = (l) => agents.find((a) => (a.pr?.url && a.pr.url === l.url) || (a.branch && a.branch === l.branch && (a.repo ?? "") === (l.repo ?? ""))) ?? null;
     return [
-      ...lines.map((line) => ({ kind: "agent", key: `a:${line.row.agent.address}`, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) })),
-      ...prs.map((line) => ({ kind: "pr", key: `p:${line.key}`, line, pr: line.pr, agent: onBranch(line), ready: line.tone === TONE.ok })),
-      ...reviewLines(this.home?.asked ?? []).map((line) => ({ kind: "review", key: `r:${line.key}`, line, pr: line.pr, agent: null })),
+      ...grouped(lines, agentGroup).map(({ line, group }) => ({ kind: "agent", key: `a:${line.row.agent.address}`, group, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) })),
+      ...grouped(prs, prGroup).map(({ line, group }) => ({ kind: "pr", key: `p:${line.key}`, group, line, pr: line.pr, agent: onBranch(line), ready: line.tone === TONE.ok })),
+      ...grouped(reviewLines(this.home?.asked ?? []), prGroup).map(({ line, group }) => ({ kind: "review", key: `r:${line.key}`, group, line, pr: line.pr, agent: null })),
     ];
   }
 
@@ -668,8 +670,16 @@ export default class Home {
     return (stacked ? v_flex().gap(28) : h_flex().items_start().gap(48)).w_full().child(v_flex().flex_1().min_w(0).child(agents)).child(right);
   }
 
-  /** A section: its header with the colored counts, then its lines. */
+  /** A section: its header with the colored counts, then its lines, under a heading per group when it has several. */
   section(id, title, counts, cards, empty, k, cx) {
+    const names = [...new Set(cards.map((c) => c.group))];
+    const grouped = names.length > 1;
+    const sizes = new Map(names.map((n) => [n, cards.filter((c) => c.group === n).length]));
+    const rows = [];
+    cards.forEach((c, i) => {
+      if (grouped && (i === 0 || cards[i - 1].group !== c.group)) rows.push(this.groupHead(id, c.group, sizes.get(c.group), i === 0, k));
+      rows.push(this.lineEl(c, k, cx, grouped));
+    });
     return v_flex()
       .id(`home-${id}`)
       .w_full()
@@ -687,7 +697,21 @@ export default class Home {
           .children(counts.map((c) => h_flex().id(`home-${id}-count-${c.tone}`).gap(4).items_center().tooltip(this.countWord(id, c)).child(Mono(c.glyph, { size: TEXT.sm, color: this.color(c.tone, k) })).child(Mono(c.n, { size: TEXT.sm, color: this.color(c.tone, k) })))),
       )
       .when(!cards.length && Boolean(empty), (e) => e.child(div().px(10).py(10).text_size(TEXT.sm).text_color(k.mutedFg).child(empty)))
-      .children(cards.map((c) => this.lineEl(c, k, cx)));
+      .children(rows);
+  }
+
+  /** A group's heading inside a section: its name, and how many lines it holds. */
+  groupHead(id, name, n, first, k) {
+    return h_flex()
+      .id(`home-${id}-group-${idOf(name)}`)
+      .w_full()
+      .px(10)
+      .pt(first ? 6 : 14)
+      .pb(2)
+      .gap(8)
+      .items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).font_medium().text_color(k.mutedFg).child(name))
+      .child(Mono(n, { size: TEXT.xs }));
   }
 
   /** A count's tooltip, in words. */
@@ -696,8 +720,11 @@ export default class Home {
     return `${c.n} ${words[c.tone] ?? ""}`;
   }
 
-  /** One line: glyph, title, repo or ref, the hovered line's action, its status word; its details under it when open. */
-  lineEl(card, k, cx) {
+  /**
+   * One line: glyph, title, repo or ref, the hovered line's action, its status word; its details under it when open.
+   * Under a group's heading (`grouped`) a PR's ref drops its repo and an agent's folder shows only when it differs.
+   */
+  lineEl(card, k, cx, grouped = false) {
     const l = card.line;
     const key = card.key;
     const picked = this.sel === key && this.chosen === key;
@@ -705,7 +732,7 @@ export default class Home {
     const hovered = this.hovered === key;
     const busy = this.busy.get(key);
     const act = hoverAction(l, card.kind, card.kind === "pr" ? Boolean(card.agent) : true);
-    const word = card.kind === "agent" ? l.word : l.word;
+    const word = l.word;
     const wordColor = card.kind === "agent" ? this.color(l.wordTone, k) : card.kind === "review" ? k.mutedFg : this.color(l.tone, k);
     const flash = this.flashes.of?.(key);
     const row = h_flex()
@@ -734,7 +761,11 @@ export default class Home {
       })
       .child(div().w(14).flex_none().child(Mono(l.glyph, { size: TEXT.base, color: this.color(l.tone, k) })))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.base).text_color(k.foreground).child(l.title))
-      .child(card.kind === "agent" ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(l.repo) : Mono(l.ref, { size: TEXT.sm }))
+      .child(
+        card.kind === "agent"
+          ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(grouped && l.repo === card.group ? "" : l.repo)
+          : Mono(grouped ? `#${l.pr?.number ?? ""}` : l.ref, { size: TEXT.sm }),
+      )
       .when(hovered && Boolean(act) && !busy, (e) =>
         e.child(
           div()
