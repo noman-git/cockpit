@@ -87,7 +87,7 @@ fn searches(org: &str, merged_since: &str, review_page: usize) -> [(&'static str
             "merged",
             format!(
                 r#"search(query: "is:pr is:merged author:@me{scope} merged:>={merged_since}", type: ISSUE, first: 50) {{
-    nodes {{ ... on PullRequest {{ number url headRefName headRefOid createdAt mergedAt repository {{ name nameWithOwner }} mergeCommit {{ oid }} }} }} }}"#
+    nodes {{ ... on PullRequest {{ number title url headRefName headRefOid createdAt mergedAt author {{ login }} mergedBy {{ login }} repository {{ name nameWithOwner }} mergeCommit {{ oid }} }} }} }}"#
             ),
         ),
     ]
@@ -273,6 +273,11 @@ pub fn parse(data: &Value) -> Github {
                 if let Some(created) = n["createdAt"].as_str() {
                     pr["createdAt"] = json!(created);
                 }
+                for (field, value) in [("title", &n["title"]), ("author", &n["author"]["login"]), ("mergedBy", &n["mergedBy"]["login"])] {
+                    if let Some(text) = value.as_str() {
+                        pr[field] = json!(text);
+                    }
+                }
                 pr
             })
             .collect(),
@@ -391,6 +396,15 @@ mod tests {
         );
         assert_eq!(github.mine[1]["ci"], Value::Null);
         assert_eq!(github.mine_nodes.len(), 2);
+    }
+
+    #[test]
+    fn a_merged_pr_says_who_wrote_and_who_merged_it() {
+        let data = json!({"merged": {"nodes": [{"number": 5, "title": "Rate limits", "url": "https://github.com/acme/api/pull/5", "headRefName": "me/limits",
+            "mergedAt": "2026-12-15T10:00:00Z", "author": {"login": "me"}, "mergedBy": {"login": "maya"}, "repository": {"name": "api", "nameWithOwner": "acme/api"}, "mergeCommit": {"oid": "abc"}}]}});
+        let pr = &parse(&data).merged[0];
+        assert_eq!((&pr["title"], &pr["author"], &pr["mergedBy"]), (&json!("Rate limits"), &json!("me"), &json!("maya")));
+        assert!(query("acme", "2026-10-01").contains("author { login } mergedBy { login }"));
     }
 
     #[test]

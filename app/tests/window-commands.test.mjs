@@ -76,6 +76,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
     'export { AgentsModel } from "./agentsui.js";',
     'export { fleet } from "./fleet.js";',
     'export { default as Home } from "./home.js";',
+    'export { default as Bell } from "./bell.js";',
     'export { default as Runbook } from "./runbook.js";',
     'export { default as Monitor } from "./monitor.js";',
     'export { default as Routines } from "./routines.js";',
@@ -358,6 +359,34 @@ test("the hidden count's menu shows one repo again or all of them, only with its
   send(mod, h, mod.keyed("home:unhide:prs:*"), cx);
   await settled();
   assert.deepEqual(plain(shared["cockpit.home.hidden"]), ["reviews:api"], "Show all clears its own section only");
+});
+
+test("the bell's GitHub line opens its PR on Home, unfolded, and leaves the list; Mark all seen empties it", async () => {
+  const { mod, shared, calls } = await fixture({ shown: "home" });
+  const bell = Object.create(mod.Bell.prototype);
+  const now = Date.now();
+  Object.assign(bell, { rows: { agents: [] }, home: { prs: [{ repo: "api", number: 9, title: "Quota per plan", url: PR }] }, events: [
+    { at: now - 1000, app: "inbox", kind: "ci_failing", key: PR, title: "🔴 CI failing: api#9" },
+    { at: now - 2000, app: "inbox", kind: "approved", key: "https://github.com/acme/web/pull/3", title: "✅ Approved: web#3" },
+    { at: now - 3000, app: "inbox", kind: "pr_opened", key: "https://github.com/acme/web/pull/4", title: "📝 Opened: web#4 x" },
+  ], now });
+  const { cx } = context();
+  const news = bell.news();
+  assert.deepEqual(plain(news.map((l) => [l.title, l.word])), [["Quota per plan", "CI failing"], ["web #3", "approved"]], "my own opened PR is no news");
+  bell.open(news[0], cx);
+  assert.equal(shared["cockpit.home.focus"].url, PR);
+  assert.ok(calls.some((c) => c[0] === "layout.select"), "Home comes in front");
+  assert.deepEqual(plain(bell.news().map((l) => l.word)), ["approved"], "the opened line leaves the list");
+  const h = home(mod, []);
+  h.home = { prs: [{ repo: "api", number: 9, title: "Quota per plan", url: PR, branch: "b", base: "main", review: null, ci: "FAILURE", failed: ["lint"], draft: false }, { repo: "web", number: 3, title: "x", url: "https://github.com/acme/web/pull/3", branch: "c", base: "main", review: "APPROVED", ci: "SUCCESS", failed: [], draft: false }] };
+  h.focusAt = 0;
+  shared["cockpit.home.folded"] = ["prs:api"];
+  const all = h.cards();
+  h.takeFocus(all, h.columns(all));
+  assert.equal(h.open, `p:${PR}`, "Home opens the PR's line");
+  assert.deepEqual(plain(shared["cockpit.home.folded"]), [], "and unfolds its repo");
+  bell.markAllSeen(cx);
+  assert.deepEqual(plain(bell.news()), [], "Mark all seen empties the list");
 });
 
 test("Home's keys: m merges a ready PR, s sends a failed one to its agent, o opens the PR, g goes to the agent", async () => {

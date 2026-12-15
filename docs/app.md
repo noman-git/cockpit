@@ -342,8 +342,15 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
 - **Reader** (`reader.js`): a window that reads a file or a text as rendered Markdown, selectable and copied in one click;
   `openReader({path | text, title, meta})`, and `Markdown(id, text)` for the same rendering inside a panel (a routine
   run's output uses both).
-- **Bell** (`bell.js`): agents waiting, breathing; click = the longest waiting, hover = their questions, right-click =
-  pick one. **Activity bar** (`activity.js`): the panel's children with badges from shared `badge.<name>` =
+- **Bell** (`bell.js`, words from `belllines.js`): what I have not seen. Its count is the agents waiting (it breathes
+  while any does) and the GitHub events of my PRs and the reviews asked of me since I last marked all seen (the hub's
+  `events` of the last week, kinds: review requested, changes asked, CI failing, new review threads, approved, CI
+  passing, merged by someone else; my own merges and opened PRs are no news). Click = the longest waiting agent, else
+  the newest event; hover = both lists, one line each in Home's style, a GitHub line opening its PR's line on Home
+  (shared `cockpit.home.focus`) and leaving the list, Mark all seen (`cockpit.bell.seen`, `cockpit.bell.read`); right-click
+  = pick a waiting agent. A new event also shows as a toast (more than three at once: one that counts them), with no
+  need for the config's `notifications`.
+- **Activity bar** (`activity.js`): the panel's children with badges from shared `badge.<name>` =
   `{count, tone}` (write it only when it changes); it adds its panels to `workspace.panels` so a space switch keeps them.
 - **Prompt queue** (`queue.js`, hub doc `queue`, view and actions `queue` from `cli/src/queue.rs`): the view is
   `{queues: {handle: [{id, text, at}]}, paused: {handle: {why, at}}, asleep: {handle: true}, drain, count}`, `asleep`

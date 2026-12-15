@@ -74,6 +74,12 @@ fn inbox(before: &Value, after: &Value) -> Vec<Value> {
             ("failing", "passing") => out.push(event("inbox", "ci_passing", url, format!("🟢 CI passing again: {name}"))),
             _ => {}
         }
+        if let (Some(now), Some(then)) = (pr["threads"].as_u64(), was["threads"].as_u64())
+            && now > then
+        {
+            let n = now - then;
+            out.push(event("inbox", "new_threads", url, format!("💬 {n} new review thread{}: {name}", if n == 1 { "" } else { "s" })));
+        }
         if pr["review"] != was["review"] {
             match s(pr, "review") {
                 "APPROVED" => out.push(event("inbox", "approved", url, format!("✅ Approved: {name}"))),
@@ -84,7 +90,12 @@ fn inbox(before: &Value, after: &Value) -> Vec<Value> {
     }
     let merged_before: HashSet<&str> = list(&before["merged"]).iter().map(|p| s(p, "url")).collect();
     for pr in list(&after["merged"]).iter().filter(|p| !merged_before.contains(s(p, "url"))) {
-        out.push(event("inbox", "merged", s(pr, "url"), format!("🟣 Merged: {}", pr_name(pr))));
+        let (author, merger) = (s(pr, "author"), s(pr, "mergedBy"));
+        if !merger.is_empty() && !author.is_empty() && merger != author {
+            out.push(event("inbox", "merged_by_other", s(pr, "url"), format!("🟣 Merged by {merger}: {} {}", pr_name(pr), s(pr, "title"))));
+        } else {
+            out.push(event("inbox", "merged", s(pr, "url"), format!("🟣 Merged: {}", pr_name(pr))));
+        }
     }
     let tickets_before = by(list(&before["tickets"]), "id");
     let tickets_after = by(list(&after["tickets"]), "id");
@@ -202,6 +213,23 @@ mod tests {
 
     fn titles(events: &[Value]) -> Vec<&str> {
         events.iter().map(|e| e["title"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_pr_of_mine_merged_by_someone_else_and_new_review_threads_are_events() {
+        let mine =
+            |threads: u64| json!({"repo": "api", "number": 7, "title": "Quota per plan", "url": "u7", "ci": "SUCCESS", "review": "", "threads": threads});
+        let before = json!({"version": 1, "mine": [mine(1)], "merged": []});
+        let after = json!({"version": 1, "mine": [mine(3)], "merged": [
+            {"repo": "api", "number": 5, "title": "Rate limits", "url": "u5", "author": "me", "mergedBy": "maya"},
+            {"repo": "web", "number": 6, "title": "Router", "url": "u6", "author": "me", "mergedBy": "me"},
+            {"repo": "web", "number": 8, "url": "u8"},
+        ]});
+        let events = of("inbox", &before, &after, &Value::Null);
+        assert_eq!(titles(&events), ["💬 2 new review threads: api#7", "🟣 Merged by maya: api#5 Rate limits", "🟣 Merged: web#6", "🟣 Merged: web#8"]);
+        assert_eq!((&events[0]["kind"], &events[1]["kind"], &events[2]["kind"]), (&json!("new_threads"), &json!("merged_by_other"), &json!("merged")));
+        let fewer = json!({"version": 1, "mine": [mine(0)], "merged": []});
+        assert!(of("inbox", &before, &fewer, &Value::Null).is_empty(), "resolved threads are no event");
     }
 
     #[test]

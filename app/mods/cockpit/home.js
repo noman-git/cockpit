@@ -37,6 +37,9 @@ const FOLDED_KEY = "cockpit.home.folded";
 /** Where Home keeps the repos and spaces hidden from it (`section:name`), shared and kept across restarts. */
 const HIDDEN_KEY = "cockpit.home.hidden";
 
+/** Where the bell asks Home to open a PR's line: `{url, at}` (bell.js). */
+const FOCUS_KEY = "cockpit.home.focus";
+
 /** The section a card belongs to. */
 const sectionOf = (card) => (card.kind === "agent" ? "agents" : card.kind === "pr" ? "prs" : "reviews");
 
@@ -90,6 +93,8 @@ export default class Home {
     this.chosen = null;
     this.open = null;
     this.hovered = null;
+    // Only a request made after this copy started opens a line.
+    this.focusAt = Date.now();
     this.focusMode = false;
     this.width = 1200;
     this.now = Date.now();
@@ -206,6 +211,20 @@ export default class Home {
   showAllIn(cx, section) {
     setShared(HIDDEN_KEY, this.hiddenGroups().filter((k) => !k.startsWith(`${section}:`)));
     cx.notify();
+  }
+
+  /**
+   * A line the bell asked for (`FOCUS_KEY`, newer than the last one taken): opened and picked, its group unfolded when
+   * it was folded. A PR hidden from Home stays hidden.
+   */
+  takeFocus(all, cols) {
+    const focus = shared(FOCUS_KEY);
+    if (!focus?.at || focus.at <= (this.focusAt ?? 0)) return;
+    this.focusAt = focus.at;
+    const card = all.find((c) => c.key === `p:${focus.url}` || c.key === `r:${focus.url}`);
+    if (!card) return;
+    if (this.hidden(card, cols)) setShared(FOLDED_KEY, this.folded().filter((k) => k !== foldKey(sectionOf(card), card.group)));
+    this.open = this.sel = this.chosen = card.key;
   }
 
   /** The folded groups, as `section:name`. */
@@ -667,7 +686,9 @@ export default class Home {
     const k = tokens();
     if (this.notInstalled) return this.installPanel(k);
     const all = this.cards();
-    const cols = this.columns(all);
+    let cols = this.columns(all);
+    this.takeFocus(all, cols);
+    cols = this.columns(all);
     this.keepSel(cols);
     if (this.open && !all.some((c) => c.key === this.open)) this.open = null;
     const beside = findNode(layout(), "home-agent");
