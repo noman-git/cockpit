@@ -70,6 +70,7 @@ test("one render reads the host's terminals and focus once and builds each space
       settings: () => ({}),
       props: () => ({}),
       keys: () => [],
+      layout: () => null,
     },
   });
   const built = [];

@@ -5,14 +5,17 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
-import { run, spaces, shared, setShared, layout } from "herdr";
+import { run, spaces, shared, setShared, layout, readTextFile } from "herdr";
 import { findNode } from "./status.js";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { fleet, goToAgent, agentAct, refuseRemoteAgent, answerPayload, changed, CHANGED } from "./fleet.js";
 import { inFront } from "./front.js";
 import { AllowsBlock, PlanRow, openPlan, confirmUnasked, takeConfirm, unaskedChoice, pinsNow, togglePinOf, dismissable } from "./agentsui.js";
-import { layoutName } from "./screens.js";
+import { layoutName, showWork } from "./screens.js";
+import { runView, runLine, stepLine, runGroup, shownNodes } from "./flowruns.js";
+import { askRun, followRuns } from "./flowfeed.js";
+import { openCode } from "./code.js";
 import { keyFor, keyText, available } from "./commands.js";
 import { openStart } from "./start.js";
 import { take } from "./person.js";
@@ -41,7 +44,13 @@ const HIDDEN_KEY = "cockpit.home.hidden";
 const FOCUS_KEY = "cockpit.home.focus";
 
 /** The section a card belongs to. */
-const sectionOf = (card) => (card.kind === "agent" ? "agents" : card.kind === "pr" ? "prs" : "reviews");
+const sectionOf = (card) => (AGENTISH.has(card.kind) ? "agents" : card.kind === "pr" ? "prs" : "reviews");
+
+/** The cards of the Agents column: an agent, an Agent Flows run, its waiting Your OK, and a node with no agent of its own. */
+const AGENTISH = new Set(["agent", "run", "gate", "step"]);
+
+/** The cards whose tone counts in the Agents header: a run's line repeats what its nodes say. */
+const COUNTED = new Set(["agent", "gate"]);
 
 /** How long a fetched detail is kept before an opened line asks again. */
 const FRESH_MS = 60_000;
@@ -111,6 +120,9 @@ export default class Home {
     this.reply = InputState.new({ placeholder: "Type your answer, ⏎ sends it to the agent" });
     this.reply.on("submit", (_e, cx) => this.sendReply(cx, "key"));
     this.replying = null;
+    this.flowRuns = [];
+    this.plans = new Map();
+    this.watchRuns(cx);
     this.sub = following(
       cx,
       { views: ["agents", "home", "queue", "start"] },
@@ -134,6 +146,15 @@ export default class Home {
 
   close() {
     this.sub?.stop();
+    this.closed = true;
+  }
+
+  /** Follows Agent Flows' runs: Home redraws when one starts, moves on or ends. */
+  watchRuns(cx) {
+    followRuns(cx, (runs, cx) => {
+      this.flowRuns = runs;
+      cx.notify();
+    }, () => this.closed);
   }
 
   /** On the copy's clock (main.js): the times shown move on every 30 s. */
@@ -152,16 +173,44 @@ export default class Home {
     // A dismissed agent waits off Home until it asks something new; a done one whose tab is archived is folded away.
     const agents = fleet(this.rows, this.home).filter((a) => a.stage !== "dismissed" && !(a.stage === "done" && !a.remote && settled.has(a.tab)));
     const prs = prLines(prsOf(this.home));
-    const lines = agentLines(agents.map(rowOf), prs);
+    const runs = (this.flowRuns ?? []).map((r) => runView(r, this.now));
+    const ofRun = new Set(runs.flatMap((r) => r.terminals));
+    const all = agentLines(agents.map(rowOf), prs);
+    const lines = all.filter((l) => !ofRun.has(l.row.agent.address));
+    const byAddress = new Map(all.filter((l) => ofRun.has(l.row.agent.address)).map((l) => [l.row.agent.address, l]));
+    const spaceList = spaces();
+    const runLines = runs.map((r) => ({ ...runLine(r), group: runGroup(r, spaceList) }));
     // Each list in the order Home draws it: under its groups, the most urgent group first.
     const grouped = (list, nameOf) => groupLines(list, nameOf).flatMap((g) => g.lines.map((line) => ({ line, group: g.name })));
     const onBranch = (l) => agents.find((a) => (a.pr?.url && a.pr.url === l.url) || (a.branch && a.branch === l.branch && (a.repo ?? "") === (l.repo ?? ""))) ?? null;
     const hidden = new Set(this.hiddenGroups());
     return [
-      ...grouped(lines, agentGroup).map(({ line, group }) => ({ kind: "agent", key: `a:${line.row.agent.address}`, group, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) })),
+      ...grouped([...runLines, ...lines], (l) => (l.run ? l.group : agentGroup(l))).flatMap(({ line, group }) =>
+        line.run ? this.runCards(line, group, byAddress, settled) : [{ kind: "agent", key: `a:${line.row.agent.address}`, group, stage: line.row.agent.stage, line, agent: line.row.agent, pr: line.row.agent.pr ?? null, archived: !line.row.agent.remote && settled.has(line.row.agent.tab) }],
+      ),
       ...grouped(prs, prGroup).map(({ line, group }) => ({ kind: "pr", key: `p:${line.key}`, group, line, pr: line.pr, agent: onBranch(line), ready: line.tone === TONE.ok })),
       ...grouped(reviewLines(this.home?.asked ?? []), prGroup).map(({ line, group }) => ({ kind: "review", key: `r:${line.key}`, group, line, pr: line.pr, agent: null })),
     ].filter((c) => !hidden.has(foldKey(sectionOf(c), c.group)));
+  }
+
+  /**
+   * A run's cards: its line, then a line for each node that started. A node whose agent Home lists keeps that agent's
+   * card, named after the node; a waiting Your OK and a node with no agent here get a line of their own.
+   */
+  runCards(line, group, byAddress, settled) {
+    const r = line.run;
+    const out = [{ kind: "run", key: line.key, group, line, run: r, agent: null, pr: null }];
+    for (const n of shownNodes(r)) {
+      const al = n.terminal ? byAddress.get(n.terminal) : null;
+      const a = al?.row.agent;
+      if (a && a.stage !== "dismissed" && !(a.stage === "done" && !a.remote && settled.has(a.tab))) {
+        out.push({ kind: "agent", key: `a:${a.address}`, group, stage: a.stage, line: { ...al, title: n.title, repo: n.round > 1 ? `round ${n.round}` : "" }, agent: a, pr: a.pr ?? null, archived: false, nested: true, run: r, node: n });
+      } else {
+        const sl = stepLine(r, n);
+        out.push({ kind: r.gate?.id === n.id ? "gate" : "step", key: sl.key, group, line: sl, run: r, node: n, agent: null, pr: null, nested: true });
+      }
+    }
+    return out;
   }
 
   /**
@@ -169,11 +218,11 @@ export default class Home {
    * the agents that need me (the keys act on the first when no line is picked).
    */
   columns(all) {
-    const agents = all.filter((c) => c.kind === "agent");
+    const agents = all.filter((c) => AGENTISH.has(c.kind));
     const prs = all.filter((c) => c.kind === "pr");
     const reviews = all.filter((c) => c.kind === "review");
     const several = (cards) => new Set(cards.map((c) => c.group)).size > 1;
-    return { agents, prs, reviews, grouped: { agents: several(agents), prs: several(prs), reviews: several(reviews) }, all: { needs: agents.filter((c) => c.agent?.status === "blocked") } };
+    return { agents, prs, reviews, grouped: { agents: several(agents), prs: several(prs), reviews: several(reviews) }, all: { needs: agents.filter((c) => c.agent?.status === "blocked" || c.kind === "gate") } };
   }
 
   /** Every line top to bottom that shows: the agents, then my PRs, then the reviews, the folded groups left out. */
@@ -426,6 +475,30 @@ export default class Home {
   /** The hovered line's action, or its key's. */
   doAction(cx, card, id) {
     const pr = card.pr;
+    const r = card.run;
+    if (r && id === "approve" && r.gate) {
+      cx.spawn(async (cx) => {
+        const sent = await askRun("approve", r.id, r.gate.id).then(() => true, () => false);
+        this.toasts.push(cx, sent ? `Approved ${r.label}` : `Agent Flows did not take the approval of ${r.label}`, { kind: sent ? "success" : "error" });
+        cx.notify();
+      });
+      return cx.notify();
+    }
+    if (r && id === "plan") {
+      const gate = this.cards().find((c) => c.kind === "gate" && c.run.id === r.id);
+      if (gate && this.open !== gate.key) this.toggleOpen(cx, gate);
+      return cx.notify();
+    }
+    if (r && id === "openrun") return this.openRun(r);
+    if (r && id === "openplan" && r.plan) return openCode(r.plan);
+    if (r && id === "stop") {
+      this.confirm = { title: `Stop ${r.label}?`, description: "Its agents keep their tabs. The run does not go on.", label: "Stop", run: (cx) => cx.spawn(async (cx) => {
+        const sent = await askRun("stop", r.id).then(() => true, () => false);
+        this.toasts.push(cx, sent ? `Stopped ${r.label}` : `Agent Flows did not take the stop of ${r.label}`, { kind: sent ? "success" : "error" });
+        cx.notify();
+      }) };
+      return cx.notify();
+    }
     if (id === "merge" && pr?.url) this.merge(cx, pr);
     else if (id === "send") this.sendToAgent(cx, card);
     else if (id === "rerun") this.rerun(cx, card);
@@ -435,7 +508,28 @@ export default class Home {
     cx.notify();
   }
 
+  /** Shows a run's space in the work area, on its Run tab when Herdr has it. */
+  openRun(view) {
+    const space = spaces().find((s) => s.id === view.spaceId || s.name === view.space);
+    if (!space) return;
+    const tab = space.tabs?.find((t) => t.name === "Run");
+    run("space.select", { id: space.id });
+    if (tab) run("tab.select", { id: tab.id });
+    showWork();
+  }
+
   menu(card) {
+    if (card.run && card.kind !== "agent") {
+      const r = card.run;
+      const id = card.key;
+      return openMenu([
+        r.gate && { label: "Approve the plan", icon: "check", command: `home:approve:${id}` },
+        { label: "Open run", icon: "terminal", kbd: "g", command: `home:openrun:${id}` },
+        { label: "Stop run…", icon: "square", command: `home:stoprun:${id}` },
+        "separator",
+        { label: `Hide ${card.group} from Home`, icon: "eye-off", command: `home:hide:${sectionOf(card)}:${card.group}` },
+      ]);
+    }
     const a = card.agent;
     const pr = card.pr ?? a?.pr;
     const id = card.key;
@@ -480,6 +574,7 @@ export default class Home {
     if (!person) {
       if (action === "beside") this.openBeside(cx, card.agent, false);
       else if (action === "go" || action === "pr") this.run(action, card, cx);
+      else if (action === "openrun" && card.run) this.openRun(card.run);
       return;
     }
     this.sel = this.chosen = key;
@@ -487,6 +582,7 @@ export default class Home {
   }
 
   run(action, card, cx) {
+    if (card.run && (action === "approve" || action === "openrun" || action === "stoprun")) return this.doAction(cx, card, action === "stoprun" ? "stop" : action);
     const a = card.agent;
     const pr = card.pr ?? a?.pr;
     if (action === "pin" && a) {
@@ -589,6 +685,7 @@ export default class Home {
     else if (k === "s" && act && (act.id === "start" || act.id === "review")) this.doAction(cx, card, act.id);
     else if (k === "o" && card?.pr?.url) this.run("pr", card, cx);
     else if (k === "g" && a) goToAgent(a);
+    else if (k === "g" && card?.run) this.openRun(card.run);
     else if (k === "a" && a && card.stage === "done") this.run("archive", card, cx);
     else if (k === "p" && a) this.run("pin", card, cx);
     else if (k === "r" && a) this.run("recap", card, cx);
@@ -775,7 +872,7 @@ export default class Home {
 
   /** The two columns: agents on the left, my PRs and the reviews on the right; stacked under STACK_BELOW. */
   columnsEl(cols, stacked, k, cx) {
-    const agents = this.section("agents", "Agents", agentCounts(cols.agents.map((c) => c.line)), cols.agents, "No agents running", k, cx);
+    const agents = this.section("agents", "Agents", agentCounts(cols.agents.filter((c) => COUNTED.has(c.kind)).map((c) => c.line)), cols.agents, "No agents running", k, cx);
     const prs = this.section("prs", "My pull requests", prCounts(cols.prs.map((c) => c.line)), cols.prs, "No open pull requests", k, cx);
     const right = v_flex().flex_1().min_w(0).gap(28).child(prs).when(cols.reviews.length > 0 || this.hiddenIn("reviews").length > 0, (e) => e.child(this.section("reviews", "Reviews for you", cols.reviews.length ? [{ tone: TONE.need, glyph: "?", n: cols.reviews.length }] : [], cols.reviews, "Every review is hidden", k, cx)));
     return (stacked ? v_flex().gap(28) : h_flex().items_start().gap(48)).w_full().child(v_flex().flex_1().min_w(0).child(agents)).child(right);
@@ -791,8 +888,8 @@ export default class Home {
     cards.forEach((c, i) => {
       const fold = grouped && folded.has(foldKey(id, c.group));
       if (grouped && (i === 0 || cards[i - 1].group !== c.group)) {
-        const lines = cards.filter((x) => x.group === c.group).map((x) => x.line);
-        rows.push(this.groupHead(id, c.group, sizes.get(c.group), i === 0, fold, fold ? groupCounts(lines, c.kind) : [], k));
+        const lines = cards.filter((x) => x.group === c.group && (!AGENTISH.has(x.kind) || COUNTED.has(x.kind))).map((x) => x.line);
+        rows.push(this.groupHead(id, c.group, sizes.get(c.group), i === 0, fold, fold ? groupCounts(lines, AGENTISH.has(c.kind) ? "agent" : c.kind) : [], k));
       }
       if (!fold) rows.push(this.lineEl(c, k, cx, grouped));
     });
@@ -889,17 +986,20 @@ export default class Home {
     const open = this.open === key;
     const hovered = this.hovered === key;
     const busy = this.busy.get(key);
-    const act = hoverAction(l, card.kind, card.kind === "pr" ? Boolean(card.agent) : true);
+    const acts = this.lineActs(card);
     const word = l.word;
-    const wordColor = card.kind === "agent" ? this.color(l.wordTone, k) : card.kind === "review" ? k.mutedFg : this.color(l.tone, k);
+    const agentish = AGENTISH.has(card.kind);
+    const wordColor = agentish ? this.color(l.wordTone, k) : card.kind === "review" ? k.mutedFg : this.color(l.tone, k);
     const flash = this.flashes.of?.(key);
     const row = h_flex()
       .id(`home-line-${idOf(key)}`)
       .w_full()
-      .h(36)
-      .px(10)
+      .h(card.nested ? 32 : 36)
+      .pl(card.nested ? 36 : 10)
+      .pr(10)
       .gap(12)
       .items_center()
+      .relative()
       .rounded(RADIUS.md)
       .border_1()
       .border_color(picked ? alpha(k.foreground, 0.25) : alpha(k.foreground, 0))
@@ -917,25 +1017,31 @@ export default class Home {
         this.sel = this.chosen = key;
         this.menu(card);
       })
-      .child(div().w(14).flex_none().child(Mono(l.glyph, { size: TEXT.base, color: this.color(l.tone, k) })))
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.base).text_color(k.foreground).child(l.title))
+      .when(Boolean(card.nested), (e) => e.child(div().absolute().left(16).top(0).bottom(0).w(1).bg(k.border)))
+      .child(div().w(14).flex_none().child(Mono(l.glyph, { size: card.nested ? TEXT.sm : TEXT.base, color: this.color(l.tone, k) })))
+      .when(card.kind === "run", (e) => e.child(Icon("workflow", { size: 13, color: k.mutedFg })))
+      .child(div().min_w(card.kind === "run" ? 40 : card.nested ? 110 : 0).max_w(card.kind === "run" ? 260 : 100_000).when(card.kind !== "run", (e) => e.flex_1()).truncate().text_size(card.nested ? TEXT.sm : TEXT.base).when(card.kind === "run", (e) => e.font_medium()).text_color(k.foreground).child(l.title))
+      .when(card.kind === "run", (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(l.repo ? `"${l.repo}"` : "")))
       .when(card.kind === "agent" && Boolean(l.row?.unread), (e) => e.child(div().id(`home-unread-${idOf(key)}`).size(7).flex_none().rounded(4).bg(k.info).tooltip("Not opened since it finished")))
       .child(
-        card.kind === "agent"
-          ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(grouped && l.repo === card.group ? "" : l.repo)
-          : Mono(grouped ? `#${l.pr?.number ?? ""}` : l.ref, { size: TEXT.sm }),
+        card.kind === "run"
+          ? this.progress(card.run, k)
+          : agentish
+            ? div().flex_none().text_size(TEXT.sm).text_color(k.mutedFg).child(grouped && l.repo === card.group ? "" : l.repo)
+            : Mono(grouped ? `#${l.pr?.number ?? ""}` : l.ref, { size: TEXT.sm }),
       )
-      .when(hovered && Boolean(act) && !busy, (e) =>
+      .when(hovered && acts.length > 0 && !busy, (e) =>
         e.child(
-          div()
+          h_flex()
             .flex_none()
+            .gap(6)
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .child(Button(`home-act-${idOf(key)}`, { label: act.label, variant: "outline", size: "sm", onClick: (_e, cx) => this.doAction(cx, card, act.id) })),
+            .children(acts.map((act) => Button(`home-act-${act.id}-${idOf(key)}`, { label: act.label, variant: act.primary ? "default" : "outline", size: "sm", onClick: (_e, cx) => this.doAction(cx, card, act.id) }))),
         ),
       )
       .child(
         h_flex()
-          .w(card.kind === "agent" ? 170 : 130)
+          .when(card.kind !== "run", (e) => e.w(agentish ? 170 : 130))
           .flex_none()
           .justify_end()
           .gap(6)
@@ -947,11 +1053,70 @@ export default class Home {
     return v_flex().w_full().child(row).child(this.detailsEl(card, k, cx));
   }
 
+  /** The hovered line's buttons: a waiting Your OK's Approve and Read plan, a run's Open run, else Home's one action. */
+  lineActs(card) {
+    if (card.kind === "gate") return [{ id: "approve", label: "Approve", primary: true }, card.run.plan && { id: "plan", label: "Read plan" }].filter(Boolean);
+    if (card.kind === "run" || card.kind === "step") return [{ id: "openrun", label: "Open run" }];
+    const act = hoverAction(card.line, card.kind, card.kind === "pr" ? Boolean(card.agent) : true);
+    return act ? [act] : [];
+  }
+
+  /** A run's nodes as a row of small bars, colored by state, in flow order. */
+  progress(view, k) {
+    const tone = { done: alpha(k.success, 0.55), working: k.working, waiting: k.blocked, needs: k.blocked, failed: k.destructive };
+    return h_flex()
+      .flex_none()
+      .gap(3)
+      .items_center()
+      .tooltip(view.nodes.filter((n) => n.kind !== "request").map((n) => `${n.title}: ${n.state === "idle" ? "not yet" : n.state}`).join("\n"))
+      .children(view.nodes.filter((n) => n.kind !== "request").map((n) => div().w(14).h(6).rounded(2).bg(tone[n.state] ?? alpha(k.foreground, 0.12))));
+  }
+
   /** The details under an opened line. */
   detailsEl(card, k, cx) {
-    const box = v_flex().ml(36).mr(10).mt(2).mb(10).p(12).gap(10).rounded(RADIUS.lg).bg(k.muted);
+    const box = v_flex().ml(card.nested ? 62 : 36).mr(10).mt(2).mb(10).p(12).gap(10).rounded(RADIUS.lg).bg(k.muted);
+    if (card.run && card.kind !== "agent") return box.children(this.runDetails(card, k, cx));
     if (card.kind === "agent") return box.children(this.agentDetails(card, k));
     return box.children(this.prDetails(card, k, cx));
+  }
+
+  /** A run's details: for a waiting Your OK the plan and what comes next; for the run or a node, its nodes and state. */
+  runDetails(card, k, cx) {
+    const r = card.run;
+    const out = [];
+    const btn = (id, label, icon, primary = false) => Button(`home-${id}-${idOf(card.key)}`, { label, icon, variant: primary ? "default" : "outline", size: "sm", onClick: (_e, cx) => this.doAction(cx, card, id) });
+    if (card.kind === "gate") {
+      const before = r.nodes.filter((n) => n.state === "done" && n.kind !== "request").at(-1);
+      out.push(div().text_size(TEXT.base).text_color(k.foreground).child(r.plan ? `${before?.title ?? "The run"} wrote the plan. Approve it to go on.` : "The run waits for your OK to go on."));
+      const text = r.plan ? this.planText(r.plan, cx) : null;
+      if (text) out.push(v_flex().gap(2).max_h(260).overflow_y_scrollbar().children(text.split("\n").slice(0, 40).map((l) => div().text_size(TEXT.sm).text_color(k.foreground).child(l || " "))));
+      if (r.next.length) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child(`Next: ${r.next.join(", ")}`));
+    } else if (card.kind === "step" && card.node?.problem) out.push(div().text_size(TEXT.base).text_color(k.destructive).child(card.node.problem));
+    else out.push(div().text_size(TEXT.base).text_color(k.foreground).child(r.request || r.label));
+    const facts = [r.repo, r.space, `started ${dur(this.now - r.since)} ago`].filter(Boolean).join(" · ");
+    out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child(facts));
+    out.push(
+      h_flex()
+        .gap(6)
+        .flex_wrap()
+        .when(Boolean(r.gate), (e) => e.child(btn("approve", r.plan ? "Approve the plan" : "Approve", "check", true)))
+        .when(card.kind === "gate" && Boolean(r.plan), (e) => e.child(btn("openplan", "Open the plan", "file-text")))
+        .child(btn("openrun", "Open run", "terminal"))
+        .child(btn("stop", "Stop", "square")),
+    );
+    return out;
+  }
+
+  /** The text of a plan file, read once; null until it is read. */
+  planText(path, cx) {
+    if (!this.plans.has(path)) {
+      this.plans.set(path, null);
+      cx.spawn(async (cx) => {
+        this.plans.set(path, (await readTextFile(path).catch(() => null)) ?? "The plan file is not there.");
+        cx.notify();
+      });
+    }
+    return this.plans.get(path);
   }
 
   agentDetails(card, k) {

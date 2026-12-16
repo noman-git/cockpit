@@ -302,6 +302,21 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   `s` send to the agent (or start one), `o` PR, `g` go to agent, `f` the agent beside Home, `a` archive, `p` pin, `r`
   recap, `q` queue, `x` dismiss the line moved to (twice: stop a working agent's turn), `n` new agent; right-click for
   the rest. The restart banner, Start work's runs and the hub-down and getting-started states sit above the columns.
+- **Agent Flows runs in Home** (`flowruns.js` reads, `flowfeed.js` follows): with the Agent Flows mod installed, its
+  run files (`<appHome>/agent-flows/runs/<n>.json`) are read again each time one changes, and each run that is running
+  or needs you is a line in Home's Agents column, in the group of the space open on its repo (else its repo folder's
+  name): the workflow and number, the request, a bar per node colored by state, and its state (`Your OK waits`, the
+  working node and its round, a node that failed or asks, else its age). The nodes that started are lines under it: one
+  whose agent Home lists keeps that agent's line and details, named after the node; a waiting Your OK and a node with no
+  agent here get a line of their own. The Your OK line offers Approve and Read plan on hover, and its details show the
+  plan's text from the run's worktree, what comes next, Approve the plan, Open the plan, Open run and Stop. Approve and
+  Stop write a request file in `<appHome>/agent-flows/requests/`, which the Agent Flows runner reads whether or not one
+  of its views shows; Stop asks first. A waiting Your OK counts in the Agents header and in the status bar's "need you",
+  and the status bar shows the number of runs (a click to the Workflows screen, else Home). Without Agent Flows, Home
+  shows no run.
+- **Workflows screen**: a layout that adds a `workflows` child to the `center` stack, holding the `agent-flows` block,
+  gets a Workflows screen beside Home (`cockpit.go:workflows`, an icon after Home in the sidebar's strip, the palette);
+  a layout without that child does not list it.
 - **Status bar** (`status.js`): Home's counts (`fleet.counts`, each a click) on the left, then a PRs chip with my PRs' counts by tone (✕ ◐ ○ ✓, drafts left out) and the reviews asked of me (`?`), a click to Home; on the right the agent in
   view's (`agentInView`: the agent block's while one is on screen, else the focused pane's, else one in the tab in
   front; never the first agent Herdr names for its blocks when that tab runs none) branch, ↑↓ and files, its links

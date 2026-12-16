@@ -15,6 +15,9 @@ const APPS = [
   ["mail", "Mail", "mail"],
 ];
 
+/** The Agent Flows screen, which a layout has only when it adds a `workflows` child with the agent-flows block. */
+const WORKFLOWS = ["workflows", "Workflows", "workflow"];
+
 /** A screen as the palette, the app strip and the keys sheet name it, with the command its key is bound to. */
 const screen = ([child, label, icon], command = `cockpit.go:${child}`) => ({ child, label, icon, command });
 
@@ -23,7 +26,7 @@ const LAYOUTS = {
     stack: "center",
     work: "work",
     first: "home",
-    list: [screen(["home", "Home", "layout-dashboard"], "cockpit.home"), screen(["work", "Work", "terminal"]), ...APPS.map((a) => screen(a))],
+    list: [screen(["home", "Home", "layout-dashboard"], "cockpit.home"), screen(["work", "Work", "terminal"]), screen(WORKFLOWS), ...APPS.map((a) => screen(a))],
   },
   // The reading layout puts the conversation and the panes in a stack of their own, beside the side panel.
   "cockpit-chat": {
@@ -65,9 +68,10 @@ export function shownLayout() {
   return shared("layout") ?? "cockpit";
 }
 
-/** The shown layout's screens; the cockpit layout's when it is some other layout. */
-export function screens() {
-  return LAYOUTS[layoutName()];
+/** The shown layout's screens; the cockpit layout's when it is some other layout. Workflows only when the layout has it. */
+export function screens(tree = layout()) {
+  const s = LAYOUTS[layoutName()];
+  return s.list.some((x) => x.child === WORKFLOWS[0]) && !nodeOf(WORKFLOWS[0], tree) ? { ...s, list: s.list.filter((x) => x.child !== WORKFLOWS[0]) } : s;
 }
 
 /** A named layout's screens, or null when cockpit has no such layout. */

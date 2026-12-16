@@ -32,6 +32,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
       openOverlay: (o) => (overlays.push(o), "o1"), closeOverlay: () => {}, props: () => ({}), settings: () => ({}), theme: () => ({}),
       keys: () => [], commands: () => [], panes: () => [], window: () => ({ platform: "macos", active: true }), layouts: () => [],
       appHome: () => "/tmp/cc-x/herdr-home", home: () => "/h", readTextFile: async () => null, placement: () => null, machines: () => [],
+      writeTextFile: async (path) => (calls.push([`write ${path}`]), null),
       exec: async (cmd) => (cmd === "/usr/bin/env" ? { code: 0, stdout: env, stderr: "" } : { code: 1, stdout: "", stderr: "" }),
     },
     "gpui-base": {
@@ -892,7 +893,7 @@ const SHAPES = {
   "home:recap:*": ["home:recap:a:t3", "act"], "home:queue:*": ["home:queue:a:t3", "act"], "home:snooze:*": ["home:snooze:a:t3", "act"],
   "home:dismiss:*": ["home:dismiss:a:t3", "act"], "home:restore:*": ["home:restore:a:t3", "act"],
   "agents|dismiss|*|": ["agents|dismiss|app:t3|", "act"], "agents|restore|*|": ["agents|restore|app:t3|", "act"],
-  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"], "home:hide:*:*": ["home:hide:prs:api", "act"], "home:unhide:*:*": ["home:unhide:prs:*", "act"], "home:fold:*:*": ["home:fold:prs:api", "act"],
+  "home:seen:*": ["home:seen:a:t3", "act"], "home:pin:*": ["home:pin:a:t3", "act"], "home:fork:*": ["home:fork:a:t3", "act"], "home:merge:*": ["home:merge:a:t3", "act"], "home:archive:*": ["home:archive:a:t3", "act"], "home:approve:*": ["home:approve:n:12:ok", "act"], "home:stoprun:*": ["home:stoprun:run:12", "act"], "home:openrun:*": ["home:openrun:run:12", "nav"], "home:hide:*:*": ["home:hide:prs:api", "act"], "home:unhide:*:*": ["home:unhide:prs:*", "act"], "home:fold:*:*": ["home:fold:prs:api", "act"],
   "inbox:act:*": ["inbox:act:0", "act"], "inbox:pick": ["inbox:pick", "act"], "inbox:alike": ["inbox:alike", "act"], "inbox:fold": ["inbox:fold", "nav"],
   "inbox:state:*:*": ["inbox:state:ENG-7:Done", "act"],
   "mail:*:*": ["mail:reply:m1", "act"], "meetings:*:*": ["meetings:prepare:e1", "act"], "meetings:golist:*": ["meetings:golist:e1", "nav"],
@@ -1090,6 +1091,16 @@ test("every registered command, sent from outside the window, does nothing but n
   }
 });
 
+/** An Agent Flows run, number 12, whose Your OK waits for the person. */
+function waitingRun() {
+  const node = (state, over = {}) => ({ state, round: state === "idle" ? 0 : 1, inputs: {}, outputs: {}, terminal: null, asks: false, problem: "", ...over });
+  return {
+    id: "12", number: 12, name: "Slow Acme endpoints", repo: "/Users/me/code/api", worktree: "/Users/me/code/api", space: "Slow Acme endpoints #12", text: "Checkout takes 2 seconds", status: "needs", created: 0,
+    flow: { name: "Slow Acme endpoints", nodes: [{ id: "request", kind: "request" }, { id: "finder", kind: "agent", template: "planner" }, { id: "ok", kind: "gate" }], wires: [{ from: "request.text", to: "finder.request" }, { from: "finder.plan", to: "ok.in" }] },
+    nodes: { request: node("done"), finder: node("done"), ok: node("waiting") },
+  };
+}
+
 test("every action, sent with the key its menu, the palette or a click minted, acts", async () => {
   const layoutOf = { "chat:mode": "cockpit-chat", "chat:stop": "cockpit-chat", session: "cockpit-chat" };
   // Acts a sample cannot show here: a confirm's own key (agents|unasked, mode), palette typing, which takes none, and a
@@ -1101,6 +1112,8 @@ test("every action, sent with the key its menu, the palette or a click minted, a
     const f = await fixture({ layout, shown: layout === "cockpit" ? "home" : "chat", spacesList: [{ id: "s1", active: true, folder: "/Users/me/code/api", tabs: [] }] });
     f.effects = [];
     const v = views(f.mod, f);
+    // An Agent Flows run that waits on Your OK, for the run's own menu items.
+    if (/^home:(approve|stoprun):/.test(shape)) v.all.home.flowRuns = [waitingRun()];
     const before = mark(f);
     const { command, key } = f.mod.unkey(f.mod.keyed(sample));
     await dispatch(f, v, layout, command, key);

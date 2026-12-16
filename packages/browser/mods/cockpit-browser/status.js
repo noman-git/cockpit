@@ -10,7 +10,9 @@ import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { fleet, counts } from "./fleet.js";
 import { TONE, prLines, prsOf, prCounts, prTallyWords } from "./homelines.js";
-import { show, agentInView } from "./screens.js";
+import { show, agentInView, screens } from "./screens.js";
+import { followRuns } from "./flowfeed.js";
+import { runView } from "./flowruns.js";
 import { runCommand, togglePanel, hint, lend, settle } from "./commands.js";
 import { tokens, TEXT, RADIUS, Icon, Spinner, Mono, openMenu } from "./ui.js";
 
@@ -49,6 +51,11 @@ export default class Status {
     this.queue = null;
     this.state = "connecting";
     settle();
+    this.flowRuns = [];
+    followRuns(cx, (runs, cx) => {
+      this.flowRuns = runs;
+      cx.notify();
+    }, () => this.closed);
     this.unlend = lend(() => (this.state === "live" ? this.rows : null));
     this.sub = following(
       cx,
@@ -67,6 +74,7 @@ export default class Status {
   }
 
   close() {
+    this.closed = true;
     this.unlend?.();
     this.sub?.stop();
   }
@@ -107,16 +115,21 @@ export default class Status {
     const dot = (color, pulse = false) => div().id(`st-dot-${dots++}`).size(7).flex_none().rounded(3).bg(color).when(pulse, (e) => e.loop("opacity", { from: 0.35, to: 1, period: 1200 }));
     const sep = () => div().w(1).h(12).mx(4).flex_none().bg(k.border);
 
-    const needs = count("needs");
+    // A run's waiting Your OK needs you as an agent's question does; the runs show as one count beside the agents.
+    const runs = (this.flowRuns ?? []).map((r) => runView(r));
+    const gates = runs.filter((r) => r.gate).length;
+    const needs = count("needs") + gates;
+    const flowsShown = screens().list.some((x) => x.child === "workflows");
     // What a narrow bar leaves out, least needed first: quota (the sidebar has it), ahead/files, CI/PR, ready/done.
     const w = this.width ?? 1280;
     const left = [
       item("st-needs", [dot(needs ? k.blocked : k.border, needs > 0), div().when(needs > 0, (e) => e.text_color(k.blocked).font_medium()).child(`${needs} need${needs === 1 ? "s" : ""} you`)], {
-        onClick: (_e, cx) => this.command("next-waiting", cx),
-        tooltip: hint("Next agent waiting", "cockpit.next-waiting"),
+        onClick: (_e, cx) => (count("needs") ? this.command("next-waiting", cx) : show("home")),
+        tooltip: gates ? `${gates} run${gates === 1 ? "" : "s"} wait${gates === 1 ? "s" : ""} for your OK · ${hint("Next agent waiting", "cockpit.next-waiting")}` : hint("Next agent waiting", "cockpit.next-waiting"),
       }),
       item("st-working", [count("working") ? Spinner({ size: 12, color: k.working }) : dot(k.border), div().child(`${count("working")} working`)], { onClick: () => show("home"), tooltip: hint("Home", "cockpit.home") }),
       w >= 640 && item("st-ready", [dot(ready ? k.success : k.border), div().child(`${ready} ready`)], { onClick: () => show("home"), tooltip: "Agents whose PR is approved and green" }),
+      runs.length > 0 && item("st-runs", [Icon("workflow", { size: 12, color: k.mutedFg }), div().child(`${runs.length} run${runs.length === 1 ? "" : "s"}`)], { onClick: () => show(flowsShown ? "workflows" : "home"), tooltip: `${runs.map((r) => `${r.label}: ${r.state.word}`).join("\n")}` }),
       w >= 640 && item("st-done", [dot(count("done") ? k.done : k.border), div().child(`${count("done")} done`)], { onClick: (_e, cx) => this.command("next:done", cx), tooltip: hint("Next finished agent", "cockpit.next:done") }),
       w >= 520 && (tally.length > 0 || asked > 0) && sep(),
       w >= 520 && (tally.length > 0 || asked > 0) && item("st-prs", [div().child("PRs"), ...tally.map((c) => Mono(`${c.glyph} ${c.n}`, { size: TEXT.sm, color: prColor[c.tone] })), asked > 0 && Mono(`? ${asked}`, { size: TEXT.sm, color: k.blocked })].filter(Boolean), { onClick: () => show("home"), tooltip: `${prTallyWords(tally, asked)} · Home`, button: true }),

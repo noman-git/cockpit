@@ -269,6 +269,7 @@ export default class Sidebar {
     const lead = [
       { child: "home", label: "Home", icon: "layout-dashboard", command: home.command, count: chat ? null : counts.unread || null, tone: counts.needs_you ? k.blocked : null },
       ...(chat ? [{ child: "needs", label: "Needs you", icon: "hand", command: "cockpit.go:needs", count: needing(model.rows ?? []).length || null, tone: k.blocked }] : []),
+      ...screens().list.filter((x) => x.child === "workflows").map((x) => ({ child: x.child, label: x.label, icon: x.icon, command: x.command, count: null, tone: null })),
     ];
     const paletteKey = keyFor("cockpit.palette");
 
