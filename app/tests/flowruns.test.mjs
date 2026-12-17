@@ -157,3 +157,10 @@ test("Open run picks the run's numbered tab, else the old Run tab", () => {
   assert.equal(runTabOf({ tabs: [tabs[2]] }, v), null);
   assert.equal(runTabOf(null, v), null);
 });
+
+test("Open run picks the canvas's tab first, by the canvas name", () => {
+  const v = { ...runView(slow, NOW), canvas: "checkout-work", canvasName: "Checkout work" };
+  const tabs = [{ id: "t1", name: `Run #${v.number}` }, { id: "t2", name: "Checkout work" }];
+  assert.equal(runTabOf({ tabs }, v).id, "t2");
+  assert.equal(runTabOf({ tabs: [tabs[0]] }, v).id, "t1");
+});

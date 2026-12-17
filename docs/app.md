@@ -310,7 +310,7 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   whose agent Home lists keeps that agent's line and details, named after the node; a waiting Your OK and a node with no
   agent here get a line of their own. The Your OK line offers Approve and Read plan on hover, and its details show the
   plan's text from the run's worktree, what comes next, Approve the plan, Open the plan, Open run (the run's space, on
-  its "Run #N" tab, else its "Run" tab) and Stop. Approve and
+  its canvas's tab, which then shows the run, else its "Run #N" or "Run" tab) and Stop. Approve and
   Stop write a request file in `<appHome>/agent-flows/requests/`, which the Agent Flows runner reads whether or not one
   of its views shows; Stop asks first. A waiting Your OK counts in the Agents header and in the status bar's "need you",
   and the status bar shows the number of runs (a click to the Workflows screen, else Home). Without Agent Flows, Home

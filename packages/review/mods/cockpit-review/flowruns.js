@@ -97,6 +97,8 @@ export function runView(run, now = Date.now()) {
     worktree: run.worktree ?? null,
     space: run.space ?? null,
     spaceId: run.spaceId ?? null,
+    canvas: run.canvas ?? null,
+    canvasName: run.canvasName ?? null,
     request: String(run.text ?? "").split("\n")[0],
     status: run.status,
     needs: Boolean(gate || failed || asks),
@@ -153,8 +155,11 @@ export function runGroup(view, spaceList = []) {
   return spaceList.find((s) => view.spaceId && s.id === view.spaceId)?.name || spaceList.find((s) => sameDir(s.folder, view.repoPath))?.name || view.repo || "other";
 }
 
-/** The run's own tab in its space: "Run #N", else "Run" for a run from before the tabs had numbers. */
+/**
+ * The tab that shows a run: its canvas's tab, named after the canvas, else the run's own "Run #N" tab, else "Run" for a
+ * run from before the tabs had numbers.
+ */
 export function runTabOf(space, view) {
   const tabs = space?.tabs ?? [];
-  return tabs.find((t) => t.name === `Run #${view.number}`) ?? tabs.find((t) => t.name === "Run") ?? null;
+  return (view.canvasName && tabs.find((t) => t.name === view.canvasName)) || tabs.find((t) => t.name === `Run #${view.number}`) || tabs.find((t) => t.name === "Run") || null;
 }

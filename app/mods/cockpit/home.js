@@ -508,13 +508,14 @@ export default class Home {
     cx.notify();
   }
 
-  /** Shows a run's space in the work area, on the run's own tab when Herdr has it. */
+  /** Shows a run's space in the work area, on its canvas's tab, which shows the run, else on the run's own tab. */
   openRun(view) {
     const space = spaces().find((s) => s.id === view.spaceId || s.name === view.space);
     if (!space) return;
     const tab = runTabOf(space, view);
     run("space.select", { id: space.id });
     if (tab) run("tab.select", { id: tab.id });
+    if (view.canvas) setShared("agent-flows.show", { canvas: view.canvas, run: view.id, at: Date.now() });
     showWork();
   }
 
