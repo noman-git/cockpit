@@ -13,7 +13,7 @@ import { fleet, goToAgent, agentAct, refuseRemoteAgent, answerPayload, changed, 
 import { inFront } from "./front.js";
 import { AllowsBlock, PlanRow, openPlan, confirmUnasked, takeConfirm, unaskedChoice, pinsNow, togglePinOf, dismissable } from "./agentsui.js";
 import { layoutName, showWork } from "./screens.js";
-import { runView, runLine, stepLine, runGroup, shownNodes } from "./flowruns.js";
+import { runView, runLine, stepLine, runGroup, runTabOf, shownNodes } from "./flowruns.js";
 import { askRun, followRuns } from "./flowfeed.js";
 import { openCode } from "./code.js";
 import { keyFor, keyText, available } from "./commands.js";
@@ -508,11 +508,11 @@ export default class Home {
     cx.notify();
   }
 
-  /** Shows a run's space in the work area, on its Run tab when Herdr has it. */
+  /** Shows a run's space in the work area, on the run's own tab when Herdr has it. */
   openRun(view) {
     const space = spaces().find((s) => s.id === view.spaceId || s.name === view.space);
     if (!space) return;
-    const tab = space.tabs?.find((t) => t.name === "Run");
+    const tab = runTabOf(space, view);
     run("space.select", { id: space.id });
     if (tab) run("tab.select", { id: tab.id });
     showWork();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { activeRuns, ageText, nodeTitle, runGroup, runLine, runOf, runView, shownNodes, stepLine } from "../mods/cockpit/flowruns.js";
+import { activeRuns, ageText, nodeTitle, runGroup, runLine, runOf, runTabOf, runView, shownNodes, stepLine } from "../mods/cockpit/flowruns.js";
 
 const NOW = Date.UTC(2026, 11, 17, 10, 0);
 const node = (state, over = {}) => ({ state, round: state === "idle" ? 0 : 1, inputs: {}, outputs: {}, terminal: null, asks: false, problem: "", ...over });
@@ -142,4 +142,18 @@ test("a run goes under the space open on its repo, else its repo's name", () => 
   const v = runView(slow, NOW);
   assert.equal(runGroup(v, [{ name: "api", folder: "/src/acme-api/" }]), "api");
   assert.equal(runGroup(v, [{ name: "web", folder: "/src/acme-web" }]), "acme-api");
+});
+
+test("a run goes under its own space first, by id", () => {
+  const v = { ...runView(slow, NOW), spaceId: "s9" };
+  assert.equal(runGroup(v, [{ id: "s1", name: "api", folder: "/src/acme-api" }, { id: "s9", name: "backend", folder: "/src/other" }]), "backend");
+});
+
+test("Open run picks the run's numbered tab, else the old Run tab", () => {
+  const v = runView(slow, NOW);
+  const tabs = [{ id: "t1", name: "Run" }, { id: "t2", name: `Run #${v.number}` }, { id: "t3", name: "Run #99" }];
+  assert.equal(runTabOf({ tabs }, v).id, "t2");
+  assert.equal(runTabOf({ tabs: [tabs[0], tabs[2]] }, v).id, "t1");
+  assert.equal(runTabOf({ tabs: [tabs[2]] }, v), null);
+  assert.equal(runTabOf(null, v), null);
 });

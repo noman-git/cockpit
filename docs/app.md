@@ -304,12 +304,13 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   the rest. The restart banner, Start work's runs and the hub-down and getting-started states sit above the columns.
 - **Agent Flows runs in Home** (`flowruns.js` reads, `flowfeed.js` follows): with the Agent Flows mod installed, its
   run files (`<appHome>/agent-flows/runs/<n>.json`) are read again each time one changes, and each run that is running
-  or needs you is a line in Home's Agents column, in the group of the space open on its repo (else its repo folder's
-  name): the workflow and number, the request, a bar per node colored by state, and its state (`Your OK waits`, the
+  or needs you is a line in Home's Agents column, in the group of its space (else of the space open on its repo, else
+  its repo folder's name): the workflow and number, the request, a bar per node colored by state, and its state (`Your OK waits`, the
   working node and its round, a node that failed or asks, else its age). The nodes that started are lines under it: one
   whose agent Home lists keeps that agent's line and details, named after the node; a waiting Your OK and a node with no
   agent here get a line of their own. The Your OK line offers Approve and Read plan on hover, and its details show the
-  plan's text from the run's worktree, what comes next, Approve the plan, Open the plan, Open run and Stop. Approve and
+  plan's text from the run's worktree, what comes next, Approve the plan, Open the plan, Open run (the run's space, on
+  its "Run #N" tab, else its "Run" tab) and Stop. Approve and
   Stop write a request file in `<appHome>/agent-flows/requests/`, which the Agent Flows runner reads whether or not one
   of its views shows; Stop asks first. A waiting Your OK counts in the Agents header and in the status bar's "need you",
   and the status bar shows the number of runs (a click to the Workflows screen, else Home). Without Agent Flows, Home

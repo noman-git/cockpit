@@ -148,7 +148,13 @@ const sameDir = (a, b) => {
   return Boolean(a && b) && norm(a) === norm(b);
 };
 
-/** The group a run goes under in Home: the name of a space open on its repo, else its repo folder's name. */
+/** The group a run goes under in Home: the name of its space, else of a space open on its repo, else its repo folder's name. */
 export function runGroup(view, spaceList = []) {
-  return spaceList.find((s) => sameDir(s.folder, view.repoPath))?.name || view.repo || "other";
+  return spaceList.find((s) => view.spaceId && s.id === view.spaceId)?.name || spaceList.find((s) => sameDir(s.folder, view.repoPath))?.name || view.repo || "other";
+}
+
+/** The run's own tab in its space: "Run #N", else "Run" for a run from before the tabs had numbers. */
+export function runTabOf(space, view) {
+  const tabs = space?.tabs ?? [];
+  return tabs.find((t) => t.name === `Run #${view.number}`) ?? tabs.find((t) => t.name === "Run") ?? null;
 }
