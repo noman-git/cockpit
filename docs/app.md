@@ -316,7 +316,7 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   and the status bar shows the number of runs (a click to the Workflows screen, else Home). Without Agent Flows, Home
   shows no run.
 - **Agent Flows in the sidebar**: under a space, after its terminals, a line for each Agent Flows tab (a canvas; a
-  click selects it). Agent Flows shares `agent-flows.tabs`, which open tab holds which run's agent (`{run, number,
+  click selects it), with the canvas's pilot (the terminal of the tab "Pilot · <canvas>") under it as "Pilot". Agent Flows shares `agent-flows.tabs`, which open tab holds which run's agent (`{run, number,
   workflow, text, node, status, canvas, canvasName}`): under its canvas's line, each run has a line (its number,
   request and state), and its agent terminals sit under that line by node name. A click on a run's line selects its
   canvas's tab and asks it to show the run (`agent-flows.show`).

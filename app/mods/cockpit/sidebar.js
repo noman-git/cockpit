@@ -877,7 +877,8 @@ export default class Sidebar {
 
   /** The terminals running in a space, one line each with its agent or program and its state, waiting ones first;
    * four lines at most, the last one then counting the rest. Agent Flows canvases come after them: one line for each
-   * canvas tab (a tab with an agent-flows pane), with the runs of that canvas under it (`agent-flows.tabs`): one line
+   * canvas tab (a tab with an agent-flows pane), with its pilot (the tab "Pilot · <canvas>") and the runs of that
+   * canvas under it (`agent-flows.tabs`): one line
    * for each run, its workflow and number, and its agents indented under the run by node name. */
   termRows(k, s, ps, byAddress, tree) {
     const tabs = new Set((s.tabs ?? []).map((t) => t.id));
@@ -891,7 +892,9 @@ export default class Sidebar {
         return { p, r, stage: r?.stage ?? STATUS[agentStatus(p.status)] ?? null };
       })
       .sort((a, b) => (FIRST[a.stage] ?? 2) - (FIRST[b.stage] ?? 2));
-    const terms = all.filter((x) => !flows[x.p.tab]);
+    const tabName = (id) => (s.tabs ?? []).find((t) => t.id === id)?.name ?? "";
+    const pilotOf = (x) => (tabName(x.p.tab).startsWith("Pilot · ") ? tabName(x.p.tab).slice(8) : null);
+    const terms = all.filter((x) => !flows[x.p.tab] && !pilotOf(x));
     const MAX = 4;
     const shown = terms.length > MAX ? terms.slice(0, MAX - 1) : terms;
     const pad = tree ? 38 : 34;
@@ -978,6 +981,7 @@ export default class Sidebar {
         })
         .child(h_flex().w(12).flex_none().justify_center().child(div().text_size(TEXT.xs).text_color(k.dim).child("⑂")))
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(tab.name)));
+      for (const x of all.filter((y) => pilotOf(y) === tab.name)) out.push(line(x, { indent: 14, label: "Pilot" }));
       for (const r of runs.values()) if (r.f.canvasName === tab.name) out.push(...runLines(r, 14));
     }
     for (const r of runs.values()) if (!canvasTabs.some((t) => t.name === r.f.canvasName)) out.push(...runLines(r, 0));
