@@ -26,7 +26,6 @@
     "cmd-alt-r": "cockpit.resume",
     "cmd-r": "cockpit.recap",
     "cmd-g": "cockpit.pr",
-    "cmd-l": "cockpit.ticket",
     "cmd-/": "cockpit.keys",
     "ctrl-alt-left": "pane.resize:left",
     "ctrl-alt-right": "pane.resize:right",

@@ -26,7 +26,6 @@
     "alt-shift-r": "cockpit.resume",
     "ctrl-shift-r": "cockpit.recap",
     "alt-shift-g": "cockpit.pr",
-    "ctrl-shift-i": "cockpit.ticket",
     "ctrl-shift-/": "cockpit.keys",
     "ctrl-?": "cockpit.keys",
     "alt-shift-left": "pane.resize:left",

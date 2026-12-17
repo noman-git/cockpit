@@ -327,7 +327,7 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   the hub only while it does not answer, and its `documents` at the right end. It is this layout's runner (`commands.js`):
   `cmd-alt-0` → `cockpit.home` (Home ↔ work), `cmd-alt-a` `agent-view`, `cmd-alt-b` `panel`, `ctrl-cmd-1..5`
   `panel:<show|review|runbook|files|changes>`, `cmd-j` `next-waiting`, `cmd-shift-j`/`cmd-shift-u` `next:blocked`/
-  `next:done`, `cmd-g` `pr`, `cmd-l` `ticket`, `cmd-alt-r` `resume`, `cmd-r` → `cockpit.recap` (view `agents`' popup),
+  `next:done`, `cmd-g` `pr`, `cmd-alt-r` `resume`, `cmd-r` → `cockpit.recap` (view `agents`' popup),
   `cmd-/` the keys sheet. `cmd-alt-q` → `cockpit.queue` (the queue dialog) is the queue drawer's own.
 - **Code** (`code.js`, `{app: "code", file, line?, terminal?, tab?}`): files in a pane beside the agent, to read and edit,
   each in a tab (`cockpit.code.tabs`, at most 12): a single click elsewhere opens a temporary tab (its name in italics)
