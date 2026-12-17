@@ -315,6 +315,10 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   of its views shows; Stop asks first. A waiting Your OK counts in the Agents header and in the status bar's "need you",
   and the status bar shows the number of runs (a click to the Workflows screen, else Home). Without Agent Flows, Home
   shows no run.
+- **Agent Flows runs in the sidebar**: Agent Flows shares `agent-flows.tabs`, which open tab holds which run's agent
+  (`{run, number, workflow, text, node, status, canvas, canvasName}`). Under a space, the sidebar puts a run's agent
+  terminals under one line for the run (its workflow and number, and its state), each by its node's name; a click on
+  the run's line selects its canvas's tab and asks it to show the run (`agent-flows.show`).
 - **Workflows screen**: a layout that adds a `workflows` child to the `center` stack, holding the `agent-flows` block,
   gets a Workflows screen beside Home (`cockpit.go:workflows`, an icon after Home in the sidebar's strip, the palette);
   a layout without that child does not list it.

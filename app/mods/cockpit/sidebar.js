@@ -876,32 +876,35 @@ export default class Sidebar {
   }
 
   /** The terminals running in a space, one line each with its agent or program and its state, waiting ones first;
-   * four lines at most, the last one then counting the rest. */
+   * four lines at most, the last one then counting the rest. The agents of an Agent Flows run (`agent-flows.tabs`)
+   * come after them: one line for the run, its workflow and number, then its agents indented under it by node name. */
   termRows(k, s, ps, byAddress, tree) {
     const tabs = new Set((s.tabs ?? []).map((t) => t.id));
     const STATUS = { blocked: "needs_you", failed: "failed", working: "working", done: "done", idle: "idle" };
     const FIRST = { needs_you: 0, failed: 1 };
-    const terms = ps
+    const flows = shared("agent-flows.tabs") ?? {};
+    const all = ps
       .filter((p) => tabs.has(p.tab) && p.terminal)
       .map((p) => {
         const r = byAddress.get(p.terminal);
         return { p, r, stage: r?.stage ?? STATUS[agentStatus(p.status)] ?? null };
       })
       .sort((a, b) => (FIRST[a.stage] ?? 2) - (FIRST[b.stage] ?? 2));
+    const terms = all.filter((x) => !flows[x.p.tab]);
     const MAX = 4;
     const shown = terms.length > MAX ? terms.slice(0, MAX - 1) : terms;
     const pad = tree ? 38 : 34;
-    const line = ({ p, r, stage }) => {
+    const line = ({ p, r, stage }, { indent = 0, label = null } = {}) => {
       const name = p.program?.name || (r ? "Agent" : "Terminal");
       // A shell's title is often `user@host:folder`: the folder says more.
-      const title = (r?.title || p.title || "").replace(/^[^@\s]+@[^:\s]+:\s*/, "");
+      const title = label ?? (r?.title || p.title || "").replace(/^[^@\s]+@[^:\s]+:\s*/, "");
       const state = stage ? STAGES[stage]?.label ?? stage : null;
       // What the tab is about leads, the program running it follows.
       const named = Boolean(title) && title !== name && title !== p.terminal;
       return h_flex()
         .id(`term-${p.terminal}`)
         .h(22)
-        .pl(pad)
+        .pl(pad + indent)
         .pr(8)
         .gap(6)
         .items_center()
@@ -920,8 +923,40 @@ export default class Sidebar {
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(named ? title : name))
         .when(named, (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(name)));
     };
-    const out = shown.map(line);
+    const out = shown.map((x) => line(x));
     if (terms.length > shown.length) out.push(h_flex().h(20).pl(pad + 18).items_center().text_size(TEXT.xs).text_color(k.dim).child(`+${terms.length - shown.length} more`));
+    const runs = new Map();
+    for (const x of all.filter((y) => flows[y.p.tab])) {
+      const f = flows[x.p.tab];
+      if (!runs.has(f.run)) runs.set(f.run, { f, items: [] });
+      runs.get(f.run).items.push(x);
+    }
+    const RUN = { needs: ["needs_you", "needs you"], running: ["working", "working"], done: ["done", "done"], stopped: [null, "stopped"] };
+    for (const { f, items } of runs.values()) {
+      const [stage, words] = RUN[f.status] ?? [null, f.status];
+      out.push(h_flex()
+        .id(`flow-run-${s.id}-${f.run}`)
+        .h(22)
+        .pl(pad)
+        .pr(8)
+        .gap(6)
+        .items_center()
+        .rounded(RADIUS.md)
+        .cursor_pointer()
+        .hover((st) => st.bg(k.accent))
+        .tooltip(f.text)
+        .on_click(() => {
+          const tab = (s.tabs ?? []).find((t) => t.name === f.canvasName);
+          if (!tab) return;
+          run("tab.select", { id: tab.id });
+          if (f.canvas) setShared("agent-flows.show", { canvas: f.canvas, run: f.run, at: Date.now() });
+          showPanes();
+        })
+        .child(h_flex().w(12).flex_none().justify_center().child(div().text_size(TEXT.xs).text_color(k.dim).child("⑂")))
+        .child(div().min_w(0).truncate().text_size(TEXT.sm).font_weight(500).text_color(k.mutedFg).child(`${f.workflow} · #${f.number}`))
+        .child(div().flex_none().text_size(TEXT.xs).text_color(stage === "needs_you" ? k.blocked : k.dim).child(words)));
+      for (const x of items) out.push(line(x, { indent: 14, label: flows[x.p.tab].node }));
+    }
     return out;
   }
 
