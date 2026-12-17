@@ -196,7 +196,8 @@ export default class Sidebar {
     const f = focused();
     // The host's focus and live terminals, read once per render: every agent row asked for them again, which with
     // dozens of agents ran the render past its deadline ("This view could not be re-rendered … interrupted").
-    this.frame = { focused: f, live: (terminals() ?? []).filter((t) => t.state === "live" && t.parent) };
+    const liveAll = (terminals() ?? []).filter((t) => t.state === "live");
+    this.frame = { focused: f, live: liveAll.filter((t) => t.parent), byAddress: new Map(liveAll.map((t) => [t.address, t])) };
     const place = f ? `${f.space}/${f.tab}` : null;
     if (this.place !== null && place !== this.place && active !== screens().work && active !== "home" && active !== "tab") cx.timer.after(1, () => showWork());
     this.place = place;
@@ -877,14 +878,17 @@ export default class Sidebar {
 
   /** The terminals running in a space, one line each with its agent or program and its state, waiting ones first;
    * four lines at most, the last one then counting the rest. Agent Flows canvases come after them: one line for each
-   * canvas tab (a tab with an agent-flows pane), with its pilot (the tab "Pilot · <canvas>") and the runs of that
-   * canvas under it (`agent-flows.tabs`): one line
-   * for each run, its workflow and number, and its agents indented under the run by node name. */
+   * canvas tab (a tab with an agent-flows pane), with its pilot (`agent-flows.canvas.<tab>`) and the runs of that
+   * canvas under it (`agent-flows.runs`): one line for each run, its workflow and number, and its agents indented under
+   * the run by node name. The pilot and the agents run with no tab of their own; a click on one selects the canvas's
+   * tab and asks it to show that terminal beside the canvas (`agent-flows.show`). The terminals in a canvas tab do not
+   * count as the space's terminals. */
   termRows(k, s, ps, byAddress, tree) {
     const tabs = new Set((s.tabs ?? []).map((t) => t.id));
     const STATUS = { blocked: "needs_you", failed: "failed", working: "working", done: "done", idle: "idle" };
     const FIRST = { needs_you: 0, failed: 1 };
-    const flows = shared("agent-flows.tabs") ?? {};
+    const runs = (shared("agent-flows.runs") ?? []).filter((r) => r.spaceId === s.id);
+    const flowTerms = new Set(runs.flatMap((r) => (r.agents ?? []).map((a) => a.terminal)));
     const all = ps
       .filter((p) => tabs.has(p.tab) && p.terminal)
       .map((p) => {
@@ -893,8 +897,9 @@ export default class Sidebar {
       })
       .sort((a, b) => (FIRST[a.stage] ?? 2) - (FIRST[b.stage] ?? 2));
     const tabName = (id) => (s.tabs ?? []).find((t) => t.id === id)?.name ?? "";
-    const pilotOf = (x) => (tabName(x.p.tab).startsWith("Pilot · ") ? tabName(x.p.tab).slice(8) : null);
-    const terms = all.filter((x) => !flows[x.p.tab] && !pilotOf(x));
+    const canvasTabs = (s.tabs ?? []).filter((t) => ps.some((p) => p.tab === t.id && p.mod === "agent-flows"));
+    const inCanvas = new Set(canvasTabs.map((t) => t.id));
+    const terms = all.filter((x) => !flowTerms.has(x.p.terminal) && !tabName(x.p.tab).startsWith("Pilot · ") && !inCanvas.has(x.p.tab));
     const MAX = 4;
     const shown = terms.length > MAX ? terms.slice(0, MAX - 1) : terms;
     const pad = tree ? 38 : 34;
@@ -929,14 +934,39 @@ export default class Sidebar {
     };
     const out = shown.map((x) => line(x));
     if (terms.length > shown.length) out.push(h_flex().h(20).pl(pad + 18).items_center().text_size(TEXT.xs).text_color(k.dim).child(`+${terms.length - shown.length} more`));
-    const runs = new Map();
-    for (const x of all.filter((y) => flows[y.p.tab])) {
-      const f = flows[x.p.tab];
-      if (!runs.has(f.run)) runs.set(f.run, { f, items: [] });
-      runs.get(f.run).items.push(x);
-    }
+    const live = this.frame?.byAddress ?? new Map();
+    const ask = (canvasName, what) => {
+      const tab = (s.tabs ?? []).find((t) => t.name === canvasName);
+      if (!tab) return;
+      run("tab.select", { id: tab.id });
+      if (what.canvas) setShared("agent-flows.show", { ...what, at: Date.now() });
+      showPanes();
+    };
+    // A terminal with no pane of its own: the pilot or a run's agent, by its address.
+    const agentLine = (address, label, indent, onClick) => {
+      const t = live.get(address);
+      if (!t) return null;
+      const r = byAddress.get(address);
+      const stage = r?.stage ?? STATUS[agentStatus(t.status)] ?? null;
+      const name = t.program?.name || "Agent";
+      return h_flex()
+        .id(`flow-term-${address}`)
+        .h(22)
+        .pl(pad + indent)
+        .pr(8)
+        .gap(6)
+        .items_center()
+        .rounded(RADIUS.md)
+        .cursor_pointer()
+        .hover((st) => st.bg(k.accent))
+        .tooltip(stage ? `${name} · ${STAGES[stage]?.label ?? stage}` : name)
+        .on_click(onClick)
+        .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`flow-term-${address}`, stage, { size: 6, status: r?.status, background: r?.background }) : div().size(6).rounded(3).bg(k.dim)))
+        .when(Boolean(t.program?.agent), (e) => e.child(AgentLogo({ program: t.program }, { size: 12, color: k.mutedFg })))
+        .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(label));
+    };
     const RUN = { needs: ["needs_you", "needs you"], running: ["working", "working"], done: ["done", "done"], stopped: [null, "stopped"] };
-    const runLines = ({ f, items }, indent) => {
+    const runLines = (f, indent) => {
       const [stage, words] = RUN[f.status] ?? [null, f.status];
       const head = h_flex()
         .id(`flow-run-${s.id}-${f.run}`)
@@ -949,20 +979,15 @@ export default class Sidebar {
         .cursor_pointer()
         .hover((st) => st.bg(k.accent))
         .tooltip(f.text)
-        .on_click(() => {
-          const tab = (s.tabs ?? []).find((t) => t.name === f.canvasName);
-          if (!tab) return;
-          run("tab.select", { id: tab.id });
-          if (f.canvas) setShared("agent-flows.show", { canvas: f.canvas, run: f.run, at: Date.now() });
-          showPanes();
-        })
+        .on_click(() => ask(f.canvasName, { canvas: f.canvas, run: f.run }))
         .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`flow-run-mark-${s.id}-${f.run}`, stage, { size: 6 }) : div().size(6).rounded(3).bg(k.dim)))
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(`#${f.number} ${f.text}`))
         .child(div().flex_none().text_size(TEXT.xs).text_color(stage === "needs_you" ? k.blocked : k.dim).child(words));
-      return [head, ...items.map((x) => line(x, { indent: indent + 14, label: flows[x.p.tab].node }))];
+      const agents = (f.agents ?? []).map((a) => agentLine(a.terminal, a.node, indent + 14, () => ask(f.canvasName, { canvas: f.canvas, run: f.run, node: a.id }))).filter(Boolean);
+      return [head, ...agents];
     };
-    const canvasTabs = (s.tabs ?? []).filter((t) => ps.some((p) => p.tab === t.id && p.mod === "agent-flows"));
     for (const tab of canvasTabs) {
+      const own = shared(`agent-flows.canvas.${tab.id}`);
       out.push(h_flex()
         .id(`flow-canvas-${tab.id}`)
         .h(22)
@@ -981,10 +1006,11 @@ export default class Sidebar {
         })
         .child(h_flex().w(12).flex_none().justify_center().child(div().text_size(TEXT.xs).text_color(k.dim).child("⑂")))
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(tab.name)));
-      for (const x of all.filter((y) => pilotOf(y) === tab.name)) out.push(line(x, { indent: 14, label: "Pilot" }));
-      for (const r of runs.values()) if (r.f.canvasName === tab.name) out.push(...runLines(r, 14));
+      const pilot = own?.pilot && agentLine(own.pilot, "Pilot", 14, () => ask(tab.name, { canvas: own.canvas, pilot: true }));
+      if (pilot) out.push(pilot);
+      for (const f of runs) if (f.canvasName === tab.name) out.push(...runLines(f, 14));
     }
-    for (const r of runs.values()) if (!canvasTabs.some((t) => t.name === r.f.canvasName)) out.push(...runLines(r, 0));
+    for (const f of runs) if (!canvasTabs.some((t) => t.name === f.canvasName)) out.push(...runLines(f, 0));
     return out;
   }
 

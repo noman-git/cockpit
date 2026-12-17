@@ -251,3 +251,17 @@ test("space-tree terminal rows lead with the tab's title, the program after it",
   const words = all.filter((w) => w === "Quota checks" || w === "Codex");
   assert.deepEqual(words, ["Quota checks", "Codex"]);
 });
+
+test("a canvas tab lists its pilot and its runs' agents, which have no tab, and its own panes are not the space's terminals", async () => {
+  const f = drawing();
+  f.state.set("agent-flows.canvas.tab-c", { canvas: "acme", pilot: "t9" });
+  f.state.set("agent-flows.runs", [{ spaceId: "s1", run: "6", number: 6, workflow: "Acme", text: "Add a line", status: "running", canvas: "acme", canvasName: "Acme", agents: [{ id: "builder", node: "Builder", terminal: "t7" }] }]);
+  const u = await usage("./sidebar.js", f.natives, true);
+  const view = Object.create(u.default.prototype);
+  const claude = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false, agent: true };
+  view.frame = { byAddress: new Map([["t9", { address: "t9", state: "live", status: "idle", program: claude }], ["t7", { address: "t7", state: "live", status: "working", program: claude }]]) };
+  const ps = [{ pane: "pm", tab: "tab-c", mod: "agent-flows" }, { pane: "pr", tab: "tab-c", terminal: "t9", program: claude, status: "idle", title: "pilot" }];
+  const all = view.termRows({ foreground: "#eee", mutedFg: "#aaa", dim: "#888", accent: "#222" }, { id: "s1", tabs: [{ id: "tab-c", name: "Acme" }] }, ps, new Map(), false).flatMap(f.flat);
+  const words = all.filter((w) => ["Acme", "Pilot", "#6 Add a line", "Builder", "pilot"].includes(w));
+  assert.deepEqual(words, ["Acme", "Pilot", "#6 Add a line", "Builder"]);
+});
