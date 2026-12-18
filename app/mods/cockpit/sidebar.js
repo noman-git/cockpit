@@ -878,10 +878,10 @@ export default class Sidebar {
 
   /** The terminals running in a space, one line each with its agent or program and its state, waiting ones first;
    * four lines at most, the last one then counting the rest. Agent Flows canvases come after them: one line for each
-   * canvas tab (a tab with an agent-flows pane), with its pilot (`agent-flows.canvas.<tab>`) and the runs of that
-   * canvas under it (`agent-flows.runs`): one line for each run, its workflow and number, and its agents indented under
-   * the run by node name. The pilot and the agents run with no tab of their own; a click on one selects the canvas's
-   * tab and asks it to show that terminal beside the canvas (`agent-flows.show`). The terminals in a canvas tab do not
+   * canvas tab (a tab with an agent-flows pane), with its pilot (`agent-flows.canvas.<tab>`, marked "new" while it has
+   * an answer you have not opened) and the runs of that canvas under it (`agent-flows.runs`): one line for each run, its
+   * workflow and number, and its agents indented under the run by node name. The pilot and the agents run with no tab
+   * of their own; a click on one selects the canvas's tab and asks it to open that terminal's chat (`agent-flows.show`). The terminals in a canvas tab do not
    * count as the space's terminals. */
   termRows(k, s, ps, byAddress, tree) {
     const tabs = new Set((s.tabs ?? []).map((t) => t.id));
@@ -943,7 +943,7 @@ export default class Sidebar {
       showPanes();
     };
     // A terminal with no pane of its own: the pilot or a run's agent, by its address.
-    const agentLine = (address, label, indent, onClick) => {
+    const agentLine = (address, label, indent, onClick, fresh = false) => {
       const t = live.get(address);
       if (!t) return null;
       const r = byAddress.get(address);
@@ -963,7 +963,8 @@ export default class Sidebar {
         .on_click(onClick)
         .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`flow-term-${address}`, stage, { size: 6, status: r?.status, background: r?.background }) : div().size(6).rounded(3).bg(k.dim)))
         .when(Boolean(t.program?.agent), (e) => e.child(AgentLogo({ program: t.program }, { size: 12, color: k.mutedFg })))
-        .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(label));
+        .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(label))
+        .when(fresh && stage !== "needs_you", (e) => e.child(div().flex_1()).child(div().flex_none().text_size(TEXT.xs).text_color(k.info).child("● new")));
     };
     const RUN = { needs: ["needs_you", "needs you"], running: ["working", "working"], done: ["done", "done"], stopped: [null, "stopped"] };
     const runLines = (f, indent) => {
@@ -1006,7 +1007,7 @@ export default class Sidebar {
         })
         .child(h_flex().w(12).flex_none().justify_center().child(div().text_size(TEXT.xs).text_color(k.dim).child("⑂")))
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(k.mutedFg).child(tab.name)));
-      const pilot = own?.pilot && agentLine(own.pilot, "Pilot", 14, () => ask(tab.name, { canvas: own.canvas, pilot: true }));
+      const pilot = own?.pilot && agentLine(own.pilot, "Pilot", 14, () => ask(tab.name, { canvas: own.canvas, pilot: true }), Boolean(own.unread));
       if (pilot) out.push(pilot);
       for (const f of runs) if (f.canvasName === tab.name) out.push(...runLines(f, 14));
     }
